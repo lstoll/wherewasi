@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +43,12 @@ type web struct {
 
 	tripitAPIKey    string
 	tripitAPISecret string
+
+	// state for in-progress /connect flows
+	pendingMu       sync.Mutex
+	fsqState        string
+	tripitReqToken  string
+	tripitReqSecret string
 }
 
 type indexData struct {
@@ -49,9 +59,23 @@ type indexData struct {
 	From string
 	To   string
 
-	Accuracy int
+	Accuracy        int
+	AccuracyOptions []int
 
 	Line bool
+}
+
+var defaultAccuracyOptions = []int{50, 100, 250, 5000, 20000}
+
+// accuracyOptions returns the selectable accuracy values, including current if
+// it was set to something non-standard via the URL.
+func accuracyOptions(current int) []int {
+	opts := slices.Clone(defaultAccuracyOptions)
+	if !slices.Contains(opts, current) {
+		opts = append(opts, current)
+		slices.Sort(opts)
+	}
+	return opts
 }
 
 func (w *web) index(rw http.ResponseWriter, r *http.Request) {
@@ -71,7 +95,7 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 		f, err := time.Parse("2006-01-02", r.URL.Query().Get("from"))
 		if err != nil {
 			w.log.Printf("parsing from %v", err)
-			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			http.Error(rw, err.Error(), http.StatusBadRequest)
 			return
 		}
 		from = f
@@ -81,7 +105,7 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 		t, err := time.Parse("2006-01-02", r.URL.Query().Get("to"))
 		if err != nil {
 			w.log.Printf("parsing to %v", err)
-			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			http.Error(rw, err.Error(), http.StatusBadRequest)
 			return
 		}
 		to = t
@@ -91,7 +115,7 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 		a, err := strconv.Atoi(r.URL.Query().Get("acc"))
 		if err != nil {
 			w.log.Printf("parsing acc %v", err)
-			http.Error(rw, err.Error(), http.StatusInternalServerError)
+			http.Error(rw, err.Error(), http.StatusBadRequest)
 			return
 		}
 		accuracy = a
@@ -128,11 +152,14 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 			if l.Velocity != nil {
 				vel = *l.Velocity
 			}
+			// Popup content is built client-side from these properties, as
+			// text, so nothing here is interpreted as HTML.
 			deviceLocations.AddFeature(&geojson.Feature{
 				Geometry: geojson.NewPointGeometry([]float64{l.Lng, l.Lat}),
-				Properties: map[string]interface{}{
-					"accuracy":     l.Accuracy,
-					"popupContent": fmt.Sprintf("At: %s<br>Velocity: %d km/h", l.Timestamp.String(), vel),
+				Properties: map[string]any{
+					"accuracy":  l.Accuracy,
+					"timestamp": l.Timestamp.UTC().Format(time.RFC3339),
+					"velocity":  vel,
 				},
 			})
 			if drawLine {
@@ -145,9 +172,10 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 	for _, ci := range cis {
 		checkins.AddFeature(&geojson.Feature{
 			Geometry: geojson.NewPointGeometry([]float64{ci.VenueLng, ci.VenueLat}),
-			Properties: map[string]interface{}{
-				"venueName":    ci.VenueName,
-				"popupContent": fmt.Sprintf("At: %s<br>With: %s<br>Time: %s", ci.VenueName, strings.Join(ci.With, ", "), ci.Timestamp.String()),
+			Properties: map[string]any{
+				"venueName": ci.VenueName,
+				"with":      ci.With,
+				"timestamp": ci.Timestamp.UTC().Format(time.RFC3339),
 			},
 		})
 
@@ -182,7 +210,8 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 		From: from.Format("2006-01-02"),
 		To:   to.Format("2006-01-02"),
 
-		Accuracy: accuracy,
+		Accuracy:        accuracy,
+		AccuracyOptions: accuracyOptions(accuracy),
 
 		Line: drawLine,
 	}
@@ -196,57 +225,86 @@ func (w *web) index(rw http.ResponseWriter, r *http.Request) {
 func (w *web) connect(rw http.ResponseWriter, r *http.Request) {
 	var links []string
 	if w.fsqOauthConfig.ClientID != "" {
-		links = append(links, fmt.Sprintf(`<a href="%s">Connect Foursquare</a><br>`, w.fsqOauthConfig.AuthCodeURL("STATE")))
+		state := rand.Text()
+		w.pendingMu.Lock()
+		w.fsqState = state
+		w.pendingMu.Unlock()
+		links = append(links, fmt.Sprintf(`<a href="%s">Connect Foursquare</a>`, html.EscapeString(w.fsqOauthConfig.AuthCodeURL(state))))
 	}
 	if w.tripitAPIKey != "" {
 		cred := tripit.NewOAuthRequestCredential(w.tripitAPIKey, w.tripitAPISecret)
-		t := tripit.New(tripit.ApiUrl, tripit.ApiVersion, http.DefaultClient, cred)
+		t := tripit.New(tripit.ApiUrl, tripit.ApiVersion, apiHTTPClient, cred)
 		m, err := t.GetRequestToken()
 		if err != nil {
 			http.Error(rw, "Getting tripit request token: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.smgr.secrets.TripitOAuthToken = m["oauth_token"]
-		w.smgr.secrets.TripitOAuthSecret = m["oauth_token_secret"]
+		// Hold the request token until the callback. It must not replace the
+		// saved access token, which the background sync is using.
+		w.pendingMu.Lock()
+		w.tripitReqToken = m["oauth_token"]
+		w.tripitReqSecret = m["oauth_token_secret"]
+		w.pendingMu.Unlock()
 
 		aurl := w.baseURL + "/connect/tripitcallback"
 
-		links = append(links, fmt.Sprintf(`<a href="%s">Connect TripIt</a><br>`, fmt.Sprintf(tripit.UrlObtainUserAuthorization, url.QueryEscape(m["oauth_token"]), url.QueryEscape(aurl))))
+		links = append(links, fmt.Sprintf(`<a href="%s">Connect TripIt</a>`, html.EscapeString(fmt.Sprintf(tripit.UrlObtainUserAuthorization, url.QueryEscape(m["oauth_token"]), url.QueryEscape(aurl)))))
 	}
-	fmt.Fprint(rw, strings.Join(links, "<br>"))
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = fmt.Fprint(rw, strings.Join(links, "<br>"))
 }
 
 func (w *web) fsqcallback(rw http.ResponseWriter, r *http.Request) {
+	w.pendingMu.Lock()
+	want := w.fsqState
+	w.fsqState = ""
+	w.pendingMu.Unlock()
+	if want == "" || subtle.ConstantTimeCompare([]byte(want), []byte(r.FormValue("state"))) != 1 {
+		http.Error(rw, "invalid or expired state, start again at /connect", http.StatusBadRequest)
+		return
+	}
+
 	tok, err := w.fsqOauthConfig.Exchange(r.Context(), r.FormValue("code"))
 	if err != nil {
 		http.Error(rw, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.smgr.secrets.FourquareAPIKey = tok.AccessToken
 
-	if err := w.smgr.Save(); err != nil {
+	if err := w.smgr.Update(func(s *secrets) {
+		s.FourquareAPIKey = tok.AccessToken
+	}); err != nil {
 		http.Error(rw, "saving token: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	fmt.Fprint(rw, "saved")
+	_, _ = fmt.Fprint(rw, "saved")
 }
 
 func (w *web) tripitCallback(rw http.ResponseWriter, r *http.Request) {
-	cred := tripit.NewOAuth3LeggedCredential(w.tripitAPIKey, w.tripitAPISecret, w.smgr.secrets.TripitOAuthToken, w.smgr.secrets.TripitOAuthSecret)
-	t := tripit.New(tripit.ApiUrl, tripit.ApiVersion, http.DefaultClient, cred)
+	w.pendingMu.Lock()
+	reqToken, reqSecret := w.tripitReqToken, w.tripitReqSecret
+	w.tripitReqToken, w.tripitReqSecret = "", ""
+	w.pendingMu.Unlock()
+	if reqToken == "" {
+		http.Error(rw, "no pending tripit authorization, start again at /connect", http.StatusBadRequest)
+		return
+	}
+
+	cred := tripit.NewOAuth3LeggedCredential(w.tripitAPIKey, w.tripitAPISecret, reqToken, reqSecret)
+	t := tripit.New(tripit.ApiUrl, tripit.ApiVersion, apiHTTPClient, cred)
 	m, err := t.GetAccessToken()
 	if err != nil {
 		http.Error(rw, "Getting tripit access token: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.smgr.secrets.TripitOAuthToken = m["oauth_token"]
-	w.smgr.secrets.TripitOAuthSecret = m["oauth_token_secret"]
 
-	if err := w.smgr.Save(); err != nil {
+	if err := w.smgr.Update(func(s *secrets) {
+		s.TripitOAuthToken = m["oauth_token"]
+		s.TripitOAuthSecret = m["oauth_token_secret"]
+	}); err != nil {
 		http.Error(rw, "saving token: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	fmt.Fprint(rw, "saved")
+	_, _ = fmt.Fprint(rw, "saved")
 }
 
 func (w *web) init() {

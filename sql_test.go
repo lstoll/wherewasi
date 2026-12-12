@@ -54,7 +54,7 @@ func setupDB(t *testing.T) (ctx context.Context, s *Storage) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() { _ = db.Close() }()
 
 	s, err = newStorage(ctx, log.New(os.Stderr, "", log.LstdFlags), connStr)
 	if err != nil {

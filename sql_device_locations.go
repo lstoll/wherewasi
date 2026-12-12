@@ -52,7 +52,7 @@ func (s *Storage) AddOTLocation(ctx context.Context, msg owntracksMessage) error
 func (s *Storage) AddGoogleTakeoutLocations(ctx context.Context, locs []takeoutLocation) error {
 	err := s.execTx(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		for _, loc := range locs {
-			if loc.Raw == nil || len(loc.Raw) < 1 {
+			if len(loc.Raw) < 1 {
 				return fmt.Errorf("location missing raw data")
 			}
 			// check for https://support.google.com/maps/thread/4595364?hl=en
@@ -98,7 +98,7 @@ func (s *Storage) RecentLocations(ctx context.Context, from, to time.Time) ([]De
 	if err != nil {
 		return nil, fmt.Errorf("getting locations: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	ret := []DeviceLocation{}
 
@@ -115,6 +115,9 @@ func (s *Storage) RecentLocations(ctx context.Context, from, to time.Time) ([]De
 		}
 
 		ret = append(ret, loc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %v", err)
 	}
 
 	return ret, nil

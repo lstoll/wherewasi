@@ -46,7 +46,7 @@ func (f *fsqSyncCommand) Validate() error {
 func (f *fsqSyncCommand) run(ctx context.Context) error {
 	f.log.Print("Starting foursquare checkout export")
 
-	if f.smgr.secrets.FourquareAPIKey == "" {
+	if f.smgr.Get().FourquareAPIKey == "" {
 		return fmt.Errorf("secrets manager has no foursquare API key")
 	}
 
@@ -93,12 +93,12 @@ func (f *fsqSyncCommand) run(ctx context.Context) error {
 }
 
 func (f *fsqSyncCommand) fetchCheckins(ctx context.Context, since time.Time, batchHandler func([]fsqCheckin) error) error {
-	hcl := http.DefaultClient
+	hcl := apiHTTPClient
 
 	// https://developer.foursquare.com/docs/api-reference/users/checkins/#parameters
 	q := url.Values{}
 	q.Set("v", "20190101")
-	q.Set("oauth_token", f.smgr.secrets.FourquareAPIKey)
+	q.Set("oauth_token", f.smgr.Get().FourquareAPIKey)
 	q.Set("sort", "newestfirst")
 	q.Set("limit", "50") // 250 seems to be max, but bigger than 250 gets lots of 500 errors
 	if !since.IsZero() {
@@ -112,7 +112,7 @@ func (f *fsqSyncCommand) fetchCheckins(ctx context.Context, since time.Time, bat
 
 		f.log.Printf("Fetching items after %s from offset %d", since.String(), fetched)
 
-		req, err := http.NewRequest("GET", fmt.Sprintf("https://api.foursquare.com/v2/users/self/checkins?%s", q.Encode()), nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://api.foursquare.com/v2/users/self/checkins?%s", q.Encode()), nil)
 		if err != nil {
 			return err
 		}
@@ -124,6 +124,7 @@ func (f *fsqSyncCommand) fetchCheckins(ctx context.Context, since time.Time, bat
 			if err != nil {
 				return err
 			}
+			defer func() { _ = resp.Body.Close() }()
 
 			b, err := io.ReadAll(resp.Body)
 			if err != nil {
@@ -147,7 +148,7 @@ func (f *fsqSyncCommand) fetchCheckins(ctx context.Context, since time.Time, bat
 		nf := func(err error, d time.Duration) {
 			f.log.Printf("Backing off for %s, received error %v", d.String(), err)
 		}
-		if err := backoff.RetryNotify(apiCall, bo, nf); err != nil {
+		if err := backoff.RetryNotify(apiCall, backoff.WithContext(bo, ctx), nf); err != nil {
 			// Handle error.
 			return err
 		}

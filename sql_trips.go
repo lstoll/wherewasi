@@ -27,7 +27,7 @@ func (s *Storage) UpsertTripitTrip(ctx context.Context, trip *tripit.Trip, raw [
 	}
 
 	_, err = s.db.ExecContext(ctx, `
-insert into trips(id, tripit_id, tripit_raw, name, start_date, end_date, primary_location, description) values (?, ?, ?, ?, ?, ?, ?, ?)
+insert into trips(id, tripit_id, tripit_raw, name, start_date, end_date, primary_location, description, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 on conflict(tripit_id) do update
   set tripit_raw = ?, name = ?, start_date = ?, end_date = ?, primary_location = ?, description = ?
 where tripit_id=?`,

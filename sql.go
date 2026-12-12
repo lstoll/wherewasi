@@ -78,7 +78,7 @@ var migrations = []migration{
 			if err != nil {
 				return fmt.Errorf("getting checkins: %v", err)
 			}
-			defer rows.Close()
+			defer func() { _ = rows.Close() }()
 			for rows.Next() {
 				var (
 					id     string
@@ -96,7 +96,7 @@ var migrations = []migration{
 
 				log.Printf("inserting %s into %s", citime.String(), id)
 
-				res, err := tx.ExecContext(ctx, `update checkins set checkin_time=$1, checkin_time_offset=$s where id=$3`,
+				res, err := tx.ExecContext(ctx, `update checkins set checkin_time=$1, checkin_time_offset=$2 where id=$3`,
 					citime, fsq.TimeZoneOffset, id)
 				if err != nil {
 					return fmt.Errorf("setting checkedin_at: %v", err)
@@ -307,6 +307,19 @@ var migrations = []migration{
 			create index checkins_checkin_time_idx on checkins(checkin_time);
 		`,
 	},
+	{
+		// The original trips table was missing a comma after description, so
+		// "created_at ..." became part of description's type and there was no
+		// created_at column. SQLite can't add a column with a non-constant
+		// default, so add it bare and have inserts set it.
+		Idx: 202612120000,
+		SQL: `
+			alter table trips add column created_at datetime;
+			update trips set created_at = datetime('now');
+
+			create index checkins_venue_id_idx on checkins(venue_id);
+		`,
+	},
 }
 
 type Storage struct {
@@ -425,7 +438,7 @@ func integrityCheck(ctx context.Context, conn *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var res []string
 	for rows.Next() {

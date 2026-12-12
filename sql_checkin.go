@@ -51,7 +51,7 @@ func (s *Storage) Sync4sqUsers(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("getting checkins: %v", err)
 		}
-		defer rows.Close()
+		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var (
 				checkinID string
@@ -124,7 +124,7 @@ func (s *Storage) Sync4sqVenues(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("getting checkins: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var (
 			checkinID string
@@ -222,7 +222,7 @@ order by c.checkin_time asc;
 	if err != nil {
 		return nil, fmt.Errorf("getting locations: %v", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	ret := []Checkin{}
 
@@ -243,6 +243,9 @@ order by c.checkin_time asc;
 		}
 
 		ret = append(ret, ci)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterating rows: %v", err)
 	}
 
 	return ret, nil
