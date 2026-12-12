@@ -2,7 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#141b27" media="(prefers-color-scheme: dark)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/ui/manifest.webmanifest" crossorigin="use-credentials">
   <title>wherewasi</title>
   <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/ui/vendor/maplibre-gl-6.20.0/maplibre-gl.css">
@@ -12,6 +17,9 @@
 <body>
   <header class="top">
     <div class="brand">wherewasi</div>
+    <button id="searchbtn" class="iconbtn phone" type="button" aria-label="Search" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    </button>
     <div class="search">
       <div class="searchbox">
         <span id="chips" class="chips"></span>
@@ -22,15 +30,20 @@
     </div>
     <nav class="when" aria-label="Date">
       <button id="prev" type="button" title="Earlier (←)" aria-label="Earlier">‹</button>
-      <h1 id="title" class="title"></h1>
+      <div class="datepick">
+        <h1 id="title" class="title"></h1>
+        <input id="pick" type="date" aria-label="Go to date">
+      </div>
       <button id="next" type="button" title="Later (→)" aria-label="Later">›</button>
-      <input id="pick" type="date" aria-label="Go to date">
     </nav>
   </header>
 
   <main>
     <div class="mapwrap">
       <div id="map"></div>
+      <button id="ctlbtn" class="ctlbtn phone" type="button" aria-label="Map settings" aria-expanded="false">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      </button>
       <div class="mapctl">
         <select id="colorby" aria-label="Colour the path by">
           <option value="time">Colour by time of day</option>
@@ -51,6 +64,10 @@
       <div id="msg" class="msg" hidden></div>
     </div>
     <aside id="side">
+      <div id="grab" class="grab phone" role="button" tabindex="0" aria-label="Show more">
+        <span class="bar"></span>
+        <span id="peek" class="peek"></span>
+      </div>
       <div id="tabs" class="tabs" role="tablist" hidden>
         <button id="tab-matches" type="button" role="tab">Matches</button>
         <button id="tab-day" type="button" role="tab">Timeline</button>

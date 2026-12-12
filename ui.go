@@ -63,8 +63,11 @@ func (w *web) serveUI(rw http.ResponseWriter, r *http.Request, name string) {
 	} else {
 		h.Set("Cache-Control", "no-cache")
 	}
-	if path.Ext(name) == ".mjs" {
+	switch path.Ext(name) {
+	case ".mjs":
 		h.Set("Content-Type", "text/javascript; charset=utf-8")
+	case ".webmanifest":
+		h.Set("Content-Type", "application/manifest+json")
 	}
 	h.Set("X-Content-Type-Options", "nosniff")
 	if name == "index.html" {

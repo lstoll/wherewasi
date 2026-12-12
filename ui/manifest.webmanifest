@@ -1,0 +1,9 @@
+{
+  "name": "wherewasi",
+  "short_name": "wherewasi",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#ffffff",
+  "icons": [{ "src": "/ui/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

@@ -183,6 +183,7 @@ function setMode(mode) {
   applyMode();
   popup?.remove();
   document.body.classList.toggle("matching", mode === "matches");
+  updatePeek();
   if (mode === "matches") {
     setMsg("");
     const t = chips.map((c) => `${CHIP_WORD[c.kind]} ${c.name}`).join(" · ");
@@ -568,6 +569,7 @@ function renderTimeline() {
 
   if (!items.length) {
     tl.replaceChildren(el("li", { class: "empty", text: d.points.length ? "Points, but no stops long enough to show." : "Nothing recorded." }));
+    updatePeek();
     return;
   }
 
@@ -587,6 +589,7 @@ function renderTimeline() {
   }
   tl.replaceChildren(...out);
   tl.parentElement.scrollTop = 0;
+  updatePeek();
 }
 
 // listedDay is the day an item is listed under: the day it started, or the
@@ -640,6 +643,7 @@ function selectRange(a, b, opts = {}) {
   setMode("day");
   $("pick").value = a;
   history.replaceState(null, "", a === b ? `?d=${a}` : `?from=${a}&to=${b}`);
+  showInWindow(a);
   drawYears();
   drawDays();
   load(opts);
@@ -863,6 +867,7 @@ function chipsChanged() {
     el("span", { class: "n", text: c.name }),
     el("button", { type: "button", "aria-label": `Remove ${c.name}`, text: "×", onclick: () => { removeChip(i); q.focus(); } }))));
   q.placeholder = chips.length ? "Add a person, place or trip" : "Search people, places, trips";
+  document.body.classList.toggle("has-chips", chips.length > 0);
   runFilter();
 }
 
@@ -964,6 +969,7 @@ async function runFilter() {
   if (mapMode === "matches") setMode("day"); // so the title picks up the new chips
   setMode("matches");
   fitMatches();
+  if (sheetState === "peek") setSheet("half");
   matchSel = -1;
   renderMatches();
   drawYears();
@@ -1014,6 +1020,7 @@ function renderMatches() {
       c.with?.length && el("div", { class: "sub", text: `with ${c.with.join(", ")}` })));
   });
   $("matches").replaceChildren(head, el("ol", {}, items));
+  updatePeek();
 }
 
 function openMatch(i) {
@@ -1026,9 +1033,11 @@ function openMatch(i) {
     setMode("day");
     const k = state.data.checkins.findIndex((x) => x.t === c.t && x.venue === c.venue);
     if (k >= 0) selectCheckin(k, false);
+    setSheet("peek");
     return;
   }
   pendingCheckin = { t: c.t, venue: c.venue };
+  setSheet("peek");
   selectRange(d, d);
 }
 
@@ -1107,13 +1116,27 @@ function drawYears() {
 
 const yearStart = () => `${state.year}-01-01`;
 const daysInYear = () => (isLeap(state.year) ? 366 : 365);
-const dayX = (i, w) => (i / daysInYear()) * w;
-function dayAtX(x) {
-  const n = daysInYear();
-  return addDays(yearStart(), Math.min(n - 1, Math.max(0, Math.floor((x / daysC.clientWidth) * n))));
+
+// The day row shows a window of the year: all of it on wide screens, a few
+// months on phones (so a tap can hit a day), panned by swiping.
+const narrowMQ = matchMedia("(max-width: 820px)");
+const isNarrow = () => narrowMQ.matches;
+let winStart = 0;
+const winLen = () => (isNarrow() ? Math.min(daysInYear(), Math.max(28, Math.round(daysC.clientWidth / 4.5))) : daysInYear());
+const clampWin = () => { winStart = Math.max(0, Math.min(daysInYear() - winLen(), winStart)); };
+const dayX = (i, w) => ((i - winStart) / winLen()) * w;
+const idxAtX = (x) => Math.min(daysInYear() - 1, Math.max(0, winStart + Math.floor((x / daysC.clientWidth) * winLen())));
+const dayAtX = (x) => addDays(yearStart(), idxAtX(x));
+
+// showInWindow pans so day is visible, if it's in the scrubber's year.
+function showInWindow(day) {
+  const i = daysBetween(yearStart(), day), L = winLen();
+  if (i < 0 || i >= daysInYear()) return;
+  if (i < winStart || i >= winStart + L) winStart = i - Math.floor(L / 2);
+  clampWin();
 }
 
-let drag = null; // {a, b} while dragging a range
+let drag = null; // {a, b} while picking a range
 
 function tripsInYear() {
   const a = yearStart(), b = `${state.year}-12-31`;
@@ -1131,15 +1154,16 @@ function tripAt(x, y) {
 
 function drawDays() {
   if (!ov) return;
+  clampWin();
   const [g, w] = sizeCanvas(daysC);
-  const n = daysInYear(), step = w / n, ys = yearStart();
+  const L = winLen(), lo = winStart, hi = winStart + L, step = w / L, ys = yearStart();
   const from = drag ? (drag.a < drag.b ? drag.a : drag.b) : state.from;
   const to = drag ? (drag.a < drag.b ? drag.b : drag.a) : state.to;
   const ia = daysBetween(ys, from), ib = daysBetween(ys, to);
 
   // selection band
-  if (ib >= 0 && ia < n) {
-    const x0 = dayX(Math.max(0, ia), w), x1 = dayX(Math.min(n, ib + 1), w);
+  if (ib >= lo && ia < hi) {
+    const x0 = dayX(Math.max(lo, ia), w), x1 = dayX(Math.min(hi, ib + 1), w);
     g.fillStyle = css("--accent-soft");
     g.fillRect(x0, 0, Math.max(2, x1 - x0), MONTH_Y - 6);
   }
@@ -1149,8 +1173,9 @@ function drawDays() {
   g.textBaseline = "middle";
   g.textAlign = "left";
   for (const t of tripsInYear()) {
-    const x0 = dayX(Math.max(0, daysBetween(ys, t.start)), w);
-    const x1 = dayX(Math.min(n, daysBetween(ys, t.end) + 1), w);
+    const ta = daysBetween(ys, t.start), tb = daysBetween(ys, t.end) + 1;
+    if (tb <= lo || ta >= hi) continue;
+    const x0 = dayX(Math.max(lo, ta), w), x1 = dayX(Math.min(hi, tb), w);
     const tw = Math.max(3, x1 - x0);
     g.fillStyle = css("--trip");
     g.beginPath();
@@ -1169,47 +1194,67 @@ function drawDays() {
 
   // days matching the search filter
   const hit = css("--checkin");
+  const bw = step > 3 ? step - 1 : Math.max(1, step);
   if (matches) {
     g.globalAlpha = 0.3;
     g.fillStyle = hit;
-    for (let i = 0; i < n; i++) {
-      if (matches.days.has(addDays(ys, i))) g.fillRect(i * step, BAR_TOP, Math.max(2, step > 3 ? step - 1 : step), BAR_H);
+    for (let i = lo; i < hi; i++) {
+      if (matches.days.has(addDays(ys, i))) g.fillRect(dayX(i, w), BAR_TOP, Math.max(2, bw), BAR_H);
     }
     g.globalAlpha = 1;
   }
 
   // bars
   const logMax = Math.log(ov.maxN + 1), bar = css("--bar"), accent = css("--accent");
-  const bw = step > 3 ? step - 1 : Math.max(1, step);
-  for (let i = 0; i < n; i++) {
+  for (let i = lo; i < hi; i++) {
     const d = ov.byDay.get(addDays(ys, i));
     if (!d || !d.n) continue;
     const bh = Math.max(2, (Math.log(d.n + 1) / logMax) * BAR_H);
     g.fillStyle = i >= ia && i <= ib ? accent : matches?.days.has(addDays(ys, i)) ? hit : bar;
-    g.fillRect(i * step, BAR_TOP + BAR_H - bh, bw, bh);
+    g.fillRect(dayX(i, w), BAR_TOP + BAR_H - bh, bw, bh);
   }
 
   // today
   const it = daysBetween(ys, today());
-  if (it >= 0 && it < n) {
+  if (it >= lo && it < hi) {
     g.fillStyle = css("--sel");
     g.fillRect(dayX(it, w), BAR_TOP - 2, 1.5, BAR_H + 4);
   }
 
-  // months
+  // months, and weeks when zoomed in
   g.font = "11px system-ui, sans-serif";
   g.textAlign = "left";
   g.fillStyle = css("--muted");
   g.strokeStyle = css("--line");
   g.lineWidth = 1;
+  const firstShown = [];
   for (let m = 0; m < 12; m++) {
     const first = `${state.year}-${pad(m + 1)}-01`;
-    const x = Math.round(dayX(daysBetween(ys, first), w)) + 0.5;
+    const i = daysBetween(ys, first);
+    if (i < lo || i >= hi) continue;
+    firstShown.push(i);
+    const x = Math.round(dayX(i, w)) + 0.5;
     g.beginPath();
     g.moveTo(x, BAR_TOP + BAR_H + 1);
     g.lineTo(x, BAR_TOP + BAR_H + 6);
     g.stroke();
     g.fillText(fMonth.format(parseDay(first)), x + 3, MONTH_Y);
+  }
+  // keep the month we're part-way through labelled at the left edge
+  if (!firstShown.includes(lo) && (firstShown.length === 0 || dayX(firstShown[0], w) > 34)) {
+    g.fillText(fMonth.format(parseDay(addDays(ys, lo))), 3, MONTH_Y);
+  }
+  if (step >= 3) {
+    g.globalAlpha = 0.6;
+    for (let i = lo; i < hi; i++) {
+      if (parseDay(addDays(ys, i)).getUTCDay() !== 1) continue; // Mondays
+      const x = Math.round(dayX(i, w)) + 0.5;
+      g.beginPath();
+      g.moveTo(x, BAR_TOP + BAR_H + 1);
+      g.lineTo(x, BAR_TOP + BAR_H + 3);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
   }
 }
 
@@ -1225,62 +1270,272 @@ function localX(e, c) {
   return [e.clientX - r.left, e.clientY - r.top, r.left - c.parentElement.getBoundingClientRect().left];
 }
 
-yearsC.addEventListener("click", (e) => {
-  if (!ov) return;
-  state.year = yearAt(localX(e, yearsC)[0]);
-  drawYears();
-  drawDays();
-});
-yearsC.addEventListener("pointermove", (e) => {
-  if (!ov) return;
-  const [x, , off] = localX(e, yearsC);
-  const y = yearAt(x);
-  showTip(x + off, `${y} · ${fNum.format(ov.yearTotals.get(y) || 0)} points`);
-});
-yearsC.addEventListener("pointerleave", () => { tip.hidden = true; });
-
-daysC.addEventListener("pointerdown", (e) => {
-  if (!ov || e.button !== 0) return;
-  const [x, y] = localX(e, daysC);
-  const t = tripAt(x, y);
-  if (t) {
-    selectRange(t.start, t.end);
-    return;
-  }
-  const d = dayAtX(x);
-  drag = { a: d, b: d };
-  daysC.setPointerCapture(e.pointerId);
-  drawDays();
-});
-daysC.addEventListener("pointermove", (e) => {
-  if (!ov) return;
-  const [x, y, off] = localX(e, daysC);
-  const d = dayAtX(x);
-  if (drag) {
-    let b = d;
-    if (Math.abs(daysBetween(drag.a, b)) >= MAX_DAYS) b = addDays(drag.a, Math.sign(daysBetween(drag.a, b)) * (MAX_DAYS - 1));
-    if (b !== drag.b) { drag.b = b; drawDays(); }
-  }
-  const t = tripAt(x, y);
-  daysC.style.cursor = t ? "pointer" : "crosshair";
+function dayTip(d, t) {
   const c = ov.byDay.get(d);
   const parts = [fDayShort.format(parseDay(d)), c ? `${fNum.format(c.n)} points` : "no data"];
   if (c?.c) parts.push(`${c.c} check-ins`);
   if (drag && drag.a !== drag.b) parts.push(`${Math.abs(daysBetween(drag.a, drag.b)) + 1} days`);
   const trip = t || ov.trips.find((tr) => d >= tr.start && d <= tr.end);
   if (trip) parts.push(trip.name);
-  showTip(x + off, parts.join(" · "));
+  return parts.join(" · ");
+}
+
+function extendDrag(d) {
+  let b = d;
+  if (Math.abs(daysBetween(drag.a, b)) >= MAX_DAYS) b = addDays(drag.a, Math.sign(daysBetween(drag.a, b)) * (MAX_DAYS - 1));
+  if (b !== drag.b) { drag.b = b; drawDays(); }
+}
+
+yearsC.addEventListener("click", (e) => {
+  if (!ov) return;
+  state.year = yearAt(localX(e, yearsC)[0]);
+  winStart = 0;
+  if (state.from.startsWith(String(state.year))) showInWindow(state.from);
+  else if (String(state.year) === today().slice(0, 4)) showInWindow(today());
+  drawYears();
+  drawDays();
 });
-daysC.addEventListener("pointerup", () => {
+yearsC.addEventListener("pointermove", (e) => {
+  if (!ov || e.pointerType !== "mouse") return;
+  const [x, , off] = localX(e, yearsC);
+  const y = yearAt(x);
+  showTip(x + off, `${y} · ${fNum.format(ov.yearTotals.get(y) || 0)} points`);
+});
+yearsC.addEventListener("pointerleave", () => { tip.hidden = true; });
+
+// Mouse: click a day, or drag across a range. Touch: tap a day, swipe to
+// pan, or long-press and then drag for a range.
+let touch = null; // {x, win, moved, timer, id}
+const LONG_PRESS = 350;
+
+daysC.addEventListener("pointerdown", (e) => {
+  if (!ov || e.button !== 0) return;
+  const [x, y, off] = localX(e, daysC);
+  daysC.setPointerCapture(e.pointerId);
+  if (e.pointerType === "mouse") {
+    const t = tripAt(x, y);
+    if (t) {
+      selectRange(t.start, t.end);
+      return;
+    }
+    const d = dayAtX(x);
+    drag = { a: d, b: d };
+    drawDays();
+    return;
+  }
+  touch = {
+    x, y, win: winStart, moved: false, id: e.pointerId,
+    timer: setTimeout(() => {
+      if (!touch || touch.moved) return;
+      const d = dayAtX(touch.x);
+      drag = { a: d, b: d };
+      navigator.vibrate?.(10);
+      showTip(touch.x + off, dayTip(d));
+      drawDays();
+    }, LONG_PRESS),
+  };
+});
+
+daysC.addEventListener("pointermove", (e) => {
+  if (!ov) return;
+  const [x, y, off] = localX(e, daysC);
+  if (e.pointerType === "mouse") {
+    if (drag) extendDrag(dayAtX(x));
+    const t = tripAt(x, y);
+    daysC.style.cursor = t ? "pointer" : "crosshair";
+    showTip(x + off, dayTip(dayAtX(x), t));
+    return;
+  }
+  if (!touch || e.pointerId !== touch.id) return;
+  if (drag) {
+    extendDrag(dayAtX(x));
+    showTip(x + off, dayTip(drag.b));
+    return;
+  }
+  const dx = x - touch.x;
+  if (!touch.moved && Math.abs(dx) < 6) return;
+  touch.moved = true;
+  clearTimeout(touch.timer);
+  winStart = touch.win - Math.round((dx / daysC.clientWidth) * winLen());
+  drawDays();
+});
+
+function endTouch(e, cancelled) {
+  if (!touch || e.pointerId !== touch.id) return;
+  clearTimeout(touch.timer);
+  const t = touch;
+  touch = null;
+  if (drag) {
+    const { a, b } = drag;
+    drag = null;
+    setTimeout(() => { tip.hidden = true; }, 1200);
+    if (!cancelled) selectRange(a, b);
+    else drawDays();
+    return;
+  }
+  if (cancelled || t.moved) return;
+  const trip = tripAt(t.x, t.y);
+  if (trip) selectRange(trip.start, trip.end);
+  else {
+    const d = dayAtX(t.x);
+    selectRange(d, d);
+  }
+}
+
+daysC.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "mouse") return endTouch(e, false);
   if (!drag) return;
   const { a, b } = drag;
   drag = null;
   selectRange(a, b);
 });
-daysC.addEventListener("pointercancel", () => { drag = null; drawDays(); });
-daysC.addEventListener("pointerleave", () => { if (!drag) tip.hidden = true; });
+daysC.addEventListener("pointercancel", (e) => {
+  if (e.pointerType !== "mouse") return endTouch(e, true);
+  drag = null;
+  drawDays();
+});
+daysC.addEventListener("pointerleave", (e) => { if (!drag && e.pointerType === "mouse") tip.hidden = true; });
+daysC.addEventListener("wheel", (e) => {
+  if (!isNarrow() || !ov) return;
+  e.preventDefault();
+  winStart += Math.round((e.deltaX || e.deltaY) / 8);
+  drawDays();
+}, { passive: false });
 
 new ResizeObserver(() => { drawYears(); drawDays(); }).observe(document.querySelector("footer.scrub"));
+
+// ---- phone layout ----
+// On narrow screens the sidebar is a bottom sheet holding the scrubber and
+// the timeline. It snaps between peek (handle and scrubber), half and full.
+
+const side = $("side"), grab = $("grab"), scrub = document.querySelector("footer.scrub");
+const SHEET_STATES = ["peek", "half", "full"];
+let sheetState = "peek";
+
+function sheetHeights() {
+  const vh = window.innerHeight, header = document.querySelector("header.top").offsetHeight;
+  const peek = grab.offsetHeight + scrub.offsetHeight;
+  return { peek, half: Math.max(peek, Math.round(vh * 0.5)), full: vh - header, max: vh - header };
+}
+
+function layoutSheet(animate = true) {
+  if (!isNarrow()) {
+    side.style.height = "";
+    document.body.style.removeProperty("--peek");
+    return;
+  }
+  const h = sheetHeights();
+  document.body.style.setProperty("--peek", `${h.peek}px`);
+  side.style.transition = animate ? "" : "none";
+  side.style.height = `${h[sheetState]}px`;
+  grab.setAttribute("aria-label", sheetState === "full" ? "Show less" : "Show more");
+}
+
+function setSheet(state) {
+  if (!isNarrow() || state === sheetState) return;
+  sheetState = state;
+  layoutSheet();
+}
+
+function placeScrubber() {
+  if (isNarrow()) grab.after(scrub);
+  else document.body.append(scrub);
+  layoutSheet(false);
+  drawYears();
+  drawDays();
+}
+narrowMQ.addEventListener("change", placeScrubber);
+window.addEventListener("resize", () => layoutSheet(false));
+new ResizeObserver(() => layoutSheet(false)).observe(document.querySelector("header.top"));
+
+let sheetDrag = null;
+grab.addEventListener("pointerdown", (e) => {
+  if (!isNarrow()) return;
+  grab.setPointerCapture(e.pointerId);
+  sheetDrag = { y: e.clientY, h: side.offsetHeight, t: e.timeStamp, moved: false };
+  side.style.transition = "none";
+});
+grab.addEventListener("pointermove", (e) => {
+  if (!sheetDrag) return;
+  const dy = e.clientY - sheetDrag.y;
+  if (Math.abs(dy) > 4) sheetDrag.moved = true;
+  const h = sheetHeights();
+  side.style.height = `${Math.min(h.max, Math.max(h.peek, sheetDrag.h - dy))}px`;
+});
+grab.addEventListener("pointerup", (e) => {
+  const d = sheetDrag;
+  sheetDrag = null;
+  if (!d) return;
+  side.style.transition = "";
+  if (!d.moved) {
+    // a tap cycles through the sizes
+    sheetState = SHEET_STATES[(SHEET_STATES.indexOf(sheetState) + 1) % SHEET_STATES.length];
+    layoutSheet();
+    return;
+  }
+  const h = sheetHeights(), cur = side.offsetHeight, dy = e.clientY - d.y;
+  const v = dy / Math.max(1, e.timeStamp - d.t); // px/ms, positive is down
+  let next;
+  if (Math.abs(v) > 0.5) {
+    // a flick goes one step in its direction
+    const i = SHEET_STATES.indexOf(sheetState) + (v < 0 ? 1 : -1);
+    next = SHEET_STATES[Math.max(0, Math.min(2, i))];
+  } else {
+    next = SHEET_STATES.reduce((a, b) => (Math.abs(h[b] - cur) < Math.abs(h[a] - cur) ? b : a));
+  }
+  sheetState = next;
+  layoutSheet();
+});
+grab.addEventListener("pointercancel", () => { sheetDrag = null; layoutSheet(); });
+grab.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  setSheet(SHEET_STATES[(SHEET_STATES.indexOf(sheetState) + 1) % SHEET_STATES.length]);
+});
+
+// updatePeek writes the one-line summary shown on the sheet's handle.
+function updatePeek() {
+  let text = "";
+  if (mapMode === "matches" && matches) {
+    text = `${fNum.format(matches.checkins.length)}${matches.more ? "+" : ""} matches on ${fNum.format(matches.days.size)} days`;
+  } else if (state.data) {
+    const d = state.data;
+    const km = d.moves.reduce((a, m) => a + m.km, 0);
+    text = d.points.length || d.checkins.length
+      ? [`${d.stays.length} ${d.stays.length === 1 ? "stop" : "stops"}`, km > 0 && fmtDist(km),
+        d.checkins.length && `${d.checkins.length} check-ins`].filter(Boolean).join(" · ")
+      : "Nothing recorded";
+  }
+  $("peek").textContent = text;
+}
+
+// Search and map settings fold away behind buttons on phones.
+$("searchbtn").addEventListener("click", () => {
+  const open = !document.body.classList.contains("search-open");
+  document.body.classList.toggle("search-open", open);
+  $("searchbtn").setAttribute("aria-expanded", String(open));
+  if (open) q.focus();
+  else closeSearch();
+});
+q.addEventListener("blur", () => {
+  setTimeout(() => {
+    if (q.value === "" && !document.activeElement?.closest?.(".search")) {
+      document.body.classList.remove("search-open");
+      $("searchbtn").setAttribute("aria-expanded", "false");
+    }
+  }, 200);
+});
+$("ctlbtn").addEventListener("click", () => {
+  const open = !document.body.classList.contains("ctl-open");
+  document.body.classList.toggle("ctl-open", open);
+  $("ctlbtn").setAttribute("aria-expanded", String(open));
+});
+map.on("movestart", () => {
+  document.body.classList.remove("ctl-open");
+  $("ctlbtn").setAttribute("aria-expanded", "false");
+});
+
+placeScrubber();
 
 // ---- start ----
 
