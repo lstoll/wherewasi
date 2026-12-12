@@ -1,3 +1,7 @@
+Ad-hoc queries for the sqlite3 CLI. The ones using `.load mod_spatialite` need
+SpatiaLite installed locally (e.g. `brew install libspatialite`), so run them
+against a local copy of the DB. The container image doesn't include it.
+
 ### Checkins with a person
 
 ```

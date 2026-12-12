@@ -1,6 +1,6 @@
 module github.com/lstoll/wherewasi
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/ancientlore/go-tripit v0.2.6
