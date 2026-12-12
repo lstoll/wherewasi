@@ -45,6 +45,7 @@ header.top {
 }
 .brand { font-weight: 700; letter-spacing: -0.01em; color: inherit; text-decoration: none; }
 .brand:hover { color: var(--accent); }
+.brand .pin { display: none; }
 .search { position: relative; flex: 1; max-width: 420px; }
 .searchbox {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
@@ -235,7 +236,12 @@ footer.scrub { position: relative; background: var(--panel); border-top: 1px sol
     flex-wrap: wrap; gap: 6px;
     padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 6px max(8px, env(safe-area-inset-left));
   }
-  .brand { display: none; }
+  .brand {
+    display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; flex: none;
+    border: 1px solid var(--line); border-radius: 10px; color: var(--accent);
+  }
+  .brand .pin { display: block; }
+  .brand .word { display: none; }
   .phone { display: inline-flex; }
   .iconbtn {
     align-items: center; justify-content: center; width: 38px; height: 38px; flex: none;
