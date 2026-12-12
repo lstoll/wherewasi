@@ -49,6 +49,9 @@ type web struct {
 	fsqState        string
 	tripitReqToken  string
 	tripitReqSecret string
+
+	// cached per-hour counts for the overview
+	hours hourCache
 }
 
 type indexData struct {
@@ -314,6 +317,11 @@ func (w *web) init() {
 		// w.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 
 		w.mux.HandleFunc("/", w.index)
+
+		w.mux.HandleFunc("GET /api/overview", w.apiOverview)
+		w.mux.HandleFunc("GET /api/range", w.apiRange)
+		w.mux.HandleFunc("GET /api/near", w.apiNear)
+		w.mux.HandleFunc("GET /api/search", w.apiSearch)
 
 		w.mux.HandleFunc("/connect", w.connect)
 		w.mux.HandleFunc("/connect/fsqcallback", w.fsqcallback)

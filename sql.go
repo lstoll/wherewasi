@@ -345,6 +345,13 @@ var migrations = []migration{
 			where checkin_time is not null and checkin_time not like '%+00:00';
 		`,
 	},
+	{
+		// For "when was I near here" bounding box lookups.
+		Idx: 202612130000,
+		SQL: `
+			create index device_locations_lat_idx on device_locations(lat);
+		`,
+	},
 }
 
 // sqlUTCTimestamp returns a SQL expression converting the time string in col to
