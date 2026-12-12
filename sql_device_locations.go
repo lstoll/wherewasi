@@ -94,7 +94,7 @@ func (s *Storage) AddGoogleTakeoutLocations(ctx context.Context, locs []takeoutL
 
 func (s *Storage) RecentLocations(ctx context.Context, from, to time.Time) ([]DeviceLocation, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`select lat, lng, accuracy, timestamp, velocity from device_locations where timestamp > ? and timestamp < ? order by timestamp asc`, from, to)
+		`select lat, lng, accuracy, timestamp, velocity from device_locations where timestamp > ? and timestamp < ? and excluded_reason is null order by timestamp asc`, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("getting locations: %v", err)
 	}
@@ -128,7 +128,7 @@ func (s *Storage) RecentLocations(ctx context.Context, from, to time.Time) ([]De
 func (s *Storage) LatestLocationTimestamp(ctx context.Context) (time.Time, error) {
 	var timestamp time.Time
 
-	if err := s.db.QueryRowContext(ctx, `select timestamp from device_locations order by timestamp desc limit 1`).Scan(&timestamp); err != nil {
+	if err := s.db.QueryRowContext(ctx, `select timestamp from device_locations where excluded_reason is null order by timestamp desc limit 1`).Scan(&timestamp); err != nil {
 		if err == sql.ErrNoRows {
 			return time.Time{}, nil
 		}
