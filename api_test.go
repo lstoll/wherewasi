@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -191,5 +192,76 @@ func TestAPISearch(t *testing.T) {
 	apiGet(t, w, "/api/search", url.Values{"q": {"a"}}, &resp)
 	if len(resp.People)+len(resp.Places)+len(resp.Trips) != 0 {
 		t.Errorf("one-letter queries should return nothing, got %+v", resp)
+	}
+}
+
+func TestAPICheckins(t *testing.T) {
+	w := apiTestServer(t)
+	for _, q := range []string{
+		`insert into people (id, name) values ('p2', 'Bob Example')`,
+		`insert into checkins (id, venue_id, checkin_time) values ('c3', 'v1', '2016-09-14 15:00:00+00:00')`,
+		`insert into checkins (id, venue_id, checkin_time) values ('c4', 'v2', '2016-09-15 20:00:00+00:00')`,
+		`insert into checkin_people (checkin_id, person_id) values ('c3', 'p1'), ('c3', 'p2'), ('c4', 'p2')`,
+	} {
+		if _, err := w.store.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	venues := func(q url.Values) []string {
+		t.Helper()
+		var resp checkinsResponse
+		if code := apiGet(t, w, "/api/checkins", q, &resp); code != 200 {
+			t.Fatalf("%v: status %d", q, code)
+		}
+		var out []string
+		for _, c := range resp.Checkins {
+			out = append(out, c.VenueID+"@"+time.Unix(c.T, 0).UTC().Format("02"))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		q    url.Values
+		want string
+	}{
+		"one person, newest first": {url.Values{"person": {"p1"}}, "v1@14 v1@10"},
+		"two people means both":    {url.Values{"person": {"p1", "p2"}}, "v1@14"},
+		"place and person":         {url.Values{"venue": {"v1"}, "person": {"p2"}}, "v1@14"},
+		"two places means either":  {url.Values{"venue": {"v1", "v2"}}, "v2@15 v1@14 v2@12 v1@10"},
+		"person in a range":        {url.Values{"person": {"p2"}, "range": {"2016-09-15T00:00:00Z/2016-09-16T00:00:00Z"}}, "v2@15"},
+		"two ranges means either": {url.Values{"range": {
+			"2016-09-10T00:00:00Z/2016-09-11T00:00:00Z", "2016-09-15T00:00:00Z/2016-09-16T00:00:00Z"}}, "v2@15 v1@10"},
+		"no matches": {url.Values{"venue": {"v2"}, "person": {"p1"}}, ""},
+	} {
+		if got := strings.Join(venues(tc.q), " "); got != tc.want {
+			t.Errorf("%s: got %q, want %q", name, got, tc.want)
+		}
+	}
+
+	var resp checkinsResponse
+	apiGet(t, w, "/api/checkins", url.Values{"venue": {"v1"}, "person": {"p1", "p2"}}, &resp)
+	if len(resp.Checkins) != 1 || strings.Join(resp.Checkins[0].With, ",") != "Alice Example,Bob Example" && strings.Join(resp.Checkins[0].With, ",") != "Bob Example,Alice Example" {
+		t.Errorf("want everyone who was there listed, got %+v", resp.Checkins)
+	}
+
+	tooMany := url.Values{}
+	for i := 0; i < 11; i++ {
+		tooMany.Add("person", "p1")
+	}
+	for name, q := range map[string]url.Values{
+		"no filters": {},
+		"bad range":  {"range": {"2016-09-10T00:00:00Z"}},
+		"backwards":  {"range": {"2016-09-11T00:00:00Z/2016-09-10T00:00:00Z"}},
+		"too many":   tooMany,
+	} {
+		if code := apiGet(t, w, "/api/checkins", q, nil); code != 400 {
+			t.Errorf("%s: want 400, got %d", name, code)
+		}
+	}
+
+	var sr searchResponse
+	apiGet(t, w, "/api/search", url.Values{"q": {"bob"}}, &sr)
+	if len(sr.People) != 1 || sr.People[0].ID != "p2" {
+		t.Errorf("search results should carry ids, got %+v", sr.People)
 	}
 }

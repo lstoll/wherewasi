@@ -330,6 +330,7 @@ func (w *web) init() {
 		w.mux.HandleFunc("GET /api/range", w.apiRange)
 		w.mux.HandleFunc("GET /api/near", w.apiNear)
 		w.mux.HandleFunc("GET /api/search", w.apiSearch)
+		w.mux.HandleFunc("GET /api/checkins", w.apiCheckins)
 
 		w.mux.HandleFunc("/connect", w.connect)
 		w.mux.HandleFunc("/connect/fsqcallback", w.fsqcallback)

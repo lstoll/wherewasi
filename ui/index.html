@@ -13,8 +13,11 @@
   <header class="top">
     <div class="brand">wherewasi</div>
     <div class="search">
-      <input id="q" type="search" placeholder="Search people, places, trips" autocomplete="off" spellcheck="false"
-             role="combobox" aria-expanded="false" aria-controls="results" aria-label="Search">
+      <div class="searchbox">
+        <span id="chips" class="chips"></span>
+        <input id="q" type="search" placeholder="Search people, places, trips" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="results" aria-label="Search">
+      </div>
       <div id="results" class="results" role="listbox" hidden></div>
     </div>
     <nav class="when" aria-label="Date">
@@ -48,8 +51,15 @@
       <div id="msg" class="msg" hidden></div>
     </div>
     <aside id="side">
-      <div id="stats" class="stats"></div>
-      <ol id="timeline" class="timeline"></ol>
+      <div id="tabs" class="tabs" role="tablist" hidden>
+        <button id="tab-matches" type="button" role="tab">Matches</button>
+        <button id="tab-day" type="button" role="tab">Timeline</button>
+      </div>
+      <section id="matches" class="matches" role="tabpanel" hidden></section>
+      <div id="daypane" role="tabpanel">
+        <div id="stats" class="stats"></div>
+        <ol id="timeline" class="timeline"></ol>
+      </div>
     </aside>
   </main>
 

@@ -100,7 +100,8 @@ const css = (name) => getComputedStyle(document.documentElement).getPropertyValu
 
 async function api(path, params, signal) {
   const u = new URL(path, location.origin);
-  for (const [k, v] of Object.entries(params || {})) u.searchParams.set(k, v);
+  const entries = params instanceof URLSearchParams ? params : Object.entries(params || {});
+  for (const [k, v] of entries) u.searchParams.append(k, v);
   let r;
   try {
     r = await fetch(u, { signal, headers: { accept: "application/json" } });
@@ -160,7 +161,36 @@ map.addControl(new NavigationControl({ showCompass: false }), "top-right");
 map.addControl(new ScaleControl({ unit: "metric" }), "bottom-left");
 
 const EMPTY = { type: "FeatureCollection", features: [] };
-const geo = { path: EMPTY, pts: EMPTY, checkins: EMPTY, stays: EMPTY, near: EMPTY };
+const geo = { path: EMPTY, pts: EMPTY, checkins: EMPTY, stays: EMPTY, near: EMPTY, matches: EMPTY };
+
+// The map shows either the selected days ("day") or everything matching the
+// search filter ("matches").
+let mapMode = "day";
+const DAY_LAYERS = ["path-gap", "path-casing", "path", "pts", "checkins", "checkins-sel", "checkins-label", "stays-halo", "stays", "stays-sel", "stays-label"];
+const MATCH_LAYERS = ["matches", "matches-label"];
+
+function applyMode() {
+  if (!map.getLayer("matches")) return;
+  for (const id of DAY_LAYERS) {
+    map.setLayoutProperty(id, "visibility", mapMode === "day" && (id !== "pts" || state.raw) ? "visible" : "none");
+  }
+  for (const id of MATCH_LAYERS) map.setLayoutProperty(id, "visibility", mapMode === "matches" ? "visible" : "none");
+}
+
+function setMode(mode) {
+  if (mode === mapMode) return;
+  mapMode = mode;
+  applyMode();
+  popup?.remove();
+  document.body.classList.toggle("matching", mode === "matches");
+  if (mode === "matches") {
+    setMsg("");
+    const t = chips.map((c) => `${CHIP_WORD[c.kind]} ${c.name}`).join(" · ");
+    $("title").textContent = t.charAt(0).toUpperCase() + t.slice(1);
+  } else {
+    $("title").textContent = state.title || "";
+  }
+}
 
 function setGeo(name, fc) {
   geo[name] = fc;
@@ -236,6 +266,24 @@ function addLayers() {
     },
     paint: { "text-color": text, "text-halo-color": bg, "text-halo-width": 1.5 },
   });
+  add({
+    id: "matches", type: "circle", source: "matches",
+    layout: { "circle-sort-key": ["-", ["get", "n"]] }, // small ones on top
+    paint: {
+      "circle-radius": ["interpolate", ["linear"], ["sqrt", ["get", "n"]], 1, 5, 4, 9, 10, 15, 25, 24],
+      "circle-color": checkin, "circle-opacity": 0.5, "circle-stroke-color": checkin, "circle-stroke-width": 1.5,
+    },
+  });
+  add({
+    id: "matches-label", type: "symbol", source: "matches",
+    layout: {
+      "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": 11.5,
+      "text-offset": [0, 1.1], "text-anchor": "top", "text-max-width": 10, "text-optional": true,
+      "symbol-sort-key": ["-", ["get", "n"]], // busiest places win label collisions
+    },
+    paint: { "text-color": text, "text-halo-color": bg, "text-halo-width": 1.5 },
+  });
+  applyMode();
 }
 map.on("style.load", addLayers);
 
@@ -380,8 +428,28 @@ function selectCheckin(i, fromMap) {
   if (!fromMap) map.easeTo({ center: [c.lng, c.lat], zoom: Math.max(map.getZoom(), 15), duration: 400 });
 }
 
+function matchPopup(p, lngLat) {
+  popup?.remove();
+  const chip = { kind: "place", id: p.venueId, name: p.name, lat: lngLat[1], lng: lngLat[0] };
+  const already = chips.some((c) => chipKey(c) === chipKey(chip));
+  popup = new Popup({ closeButton: false, offset: 12, maxWidth: "260px" })
+    .setLngLat(lngLat)
+    .setDOMContent(el("div", { class: "pop" },
+      el("strong", { text: p.name }),
+      el("div", { text: `${fNum.format(p.n)} ${p.n === 1 ? "check-in" : "check-ins"} · ${fmtRange(p.first, p.last)}` }),
+      !already && el("button", { type: "button", class: "popbtn", text: "Only here", onclick: () => addChip(chip) })))
+    .addTo(map);
+}
+
 map.on("click", (e) => {
-  if (map.getLayer("stays")) {
+  if (mapMode === "matches" && map.getLayer("matches")) {
+    const f = map.queryRenderedFeatures(e.point, { layers: ["matches"] })[0];
+    if (f) {
+      matchPopup(f.properties, f.geometry.coordinates);
+      return;
+    }
+  }
+  if (mapMode === "day" && map.getLayer("stays")) {
     // Stays first: they sit on top, and a named stay is the better answer.
     const f = map.queryRenderedFeatures(e.point, { layers: ["stays", "checkins", "stays-halo"] })[0];
     if (f) {
@@ -392,7 +460,7 @@ map.on("click", (e) => {
   }
   openNear(e.lngLat.lng, e.lngLat.lat);
 });
-for (const layer of ["stays", "stays-halo", "checkins"]) {
+for (const layer of ["stays", "stays-halo", "checkins", "matches"]) {
   map.on("mouseenter", layer, () => { map.getCanvas().style.cursor = "pointer"; });
   map.on("mouseleave", layer, () => { map.getCanvas().style.cursor = ""; });
 }
@@ -426,6 +494,7 @@ function renderLegend() {
 // ---- loading a range ----
 
 let loadCtl = null;
+let pendingCheckin = null; // {t, venue} to select once the range loads
 
 async function load({ fit = true } = {}) {
   loadCtl?.abort();
@@ -463,7 +532,11 @@ async function load({ fit = true } = {}) {
     return;
   }
   setMsg("");
-  if (fit) fitData(d);
+  const want = pendingCheckin;
+  pendingCheckin = null;
+  const i = want ? d.checkins.findIndex((c) => c.t === want.t && c.venue === want.venue) : -1;
+  if (i >= 0) selectCheckin(i, false);
+  else if (fit) fitData(d);
 }
 
 // ---- timeline ----
@@ -563,6 +636,8 @@ function selectRange(a, b, opts = {}) {
   const title = a === b ? fDayLong.format(parseDay(a)) : fmtRange(a, b);
   $("title").textContent = title;
   document.title = `${title} · wherewasi`;
+  state.title = title;
+  setMode("day");
   $("pick").value = a;
   history.replaceState(null, "", a === b ? `?d=${a}` : `?from=${a}&to=${b}`);
   drawYears();
@@ -585,7 +660,7 @@ $("raw").checked = state.raw;
 $("raw").addEventListener("change", (e) => {
   state.raw = e.target.checked;
   saveSettings();
-  if (map.getLayer("pts")) map.setLayoutProperty("pts", "visibility", state.raw ? "visible" : "none");
+  applyMode();
 });
 const zoneSel = $("tz");
 zoneSel.replaceChildren(
@@ -710,23 +785,24 @@ async function runSearch() {
     results.replaceChildren(el("div", { class: "none", text: e.message }));
   }
   if (res) {
-    const pick = (fn) => () => { closeSearch(); q.blur(); fn(); };
-    const item = (label, meta, fn) => el("button", { type: "button", role: "option", onclick: pick(fn) }, label, el("span", { class: "meta", text: meta }));
+    const item = (chip, meta) => el("button", { type: "button", role: "option", onclick: () => addChip(chip) },
+      chip.name, el("span", { class: "meta", text: meta }));
+    const fresh = (c) => !chips.some((x) => chipKey(x) === chipKey(c));
+    const people = res.people.map((p) => ({ kind: "person", id: p.id, name: p.name, hit: p })).filter(fresh);
+    const places = res.places.map((p) => ({ kind: "place", id: p.id, name: p.name, lat: p.lat, lng: p.lng, hit: p })).filter(fresh);
+    const trips = res.trips.map((t) => ({ kind: "trip", name: t.name, from: t.start, to: t.end, hit: t })).filter(fresh);
     const sections = [];
-    if (res.people.length) {
-      sections.push(el("h2", { text: "People" }), res.people.map((p) => item(p.name,
-        `${fNum.format(p.n)} check-ins · last ${fDayMed.format(parseDay(dayOf(p.last)))}`,
-        () => { const d = dayOf(p.last); selectRange(d, d); })));
+    if (people.length) {
+      sections.push(el("h2", { text: "People" }), people.map((c) => item(c,
+        `${fNum.format(c.hit.n)} check-ins · last ${fDayMed.format(parseDay(dayOf(c.hit.last)))}`)));
     }
-    if (res.places.length) {
-      sections.push(el("h2", { text: "Places" }), res.places.map((p) => item(p.name,
-        [p.where, `${fNum.format(p.n)} check-ins`].filter(Boolean).join(" · "),
-        () => { map.flyTo({ center: [p.lng, p.lat], zoom: 16 }); openNear(p.lng, p.lat, 100); })));
+    if (places.length) {
+      sections.push(el("h2", { text: "Places" }), places.map((c) => item(c,
+        [c.hit.where, `${fNum.format(c.hit.n)} check-ins`].filter(Boolean).join(" · "))));
     }
-    if (res.trips.length) {
-      sections.push(el("h2", { text: "Trips" }), res.trips.map((t) => item(t.name,
-        [fmtRange(t.start, t.end), t.where].filter(Boolean).join(" · "),
-        () => selectRange(t.start, t.end))));
+    if (trips.length) {
+      sections.push(el("h2", { text: "Trips" }), trips.map((c) => item(c,
+        [fmtRange(c.from, c.to), c.hit.where].filter(Boolean).join(" · "))));
     }
     results.replaceChildren(...(sections.length ? sections.flat() : [el("div", { class: "none", text: "No matches" })]));
     searchItems = [...results.querySelectorAll("button")];
@@ -742,6 +818,7 @@ q.addEventListener("keydown", (e) => {
   else if (e.key === "ArrowUp" && searchItems.length) { e.preventDefault(); highlight((searchIdx - 1 + searchItems.length) % searchItems.length); }
   else if (e.key === "Enter" && searchItems.length) { e.preventDefault(); searchItems[Math.max(0, searchIdx)].click(); }
   else if (e.key === "Escape") { closeSearch(); q.blur(); }
+  else if (e.key === "Backspace" && q.value === "" && chips.length) { removeChip(chips.length - 1); }
 });
 q.addEventListener("focus", () => { if (searchItems.length) { results.hidden = false; q.setAttribute("aria-expanded", "true"); } });
 document.addEventListener("pointerdown", (e) => { if (!(e.target instanceof Element && e.target.closest(".search"))) closeSearch(); });
@@ -753,6 +830,207 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { closeNear(); popup?.remove(); }
   else if (e.key === "/") { e.preventDefault(); q.focus(); }
 });
+
+// ---- combined filters ----
+// Picking search results builds up a filter: check-ins at any of the chosen
+// places, with all of the chosen people, during any of the chosen trips.
+
+const chips = [];
+let filterCtl = null;
+let matches = null; // {checkins, more, days: Set, years: Map}
+let matchSel = -1;
+
+const CHIP_WORD = { person: "with", place: "at", trip: "during" };
+const chipKey = (c) => (c.kind === "trip" ? `trip:${c.from}:${c.to}:${c.name}` : `${c.kind}:${c.id}`);
+
+function addChip(c) {
+  delete c.hit;
+  if (!chips.some((x) => chipKey(x) === chipKey(c))) chips.push(c);
+  q.value = "";
+  closeSearch();
+  q.focus();
+  chipsChanged();
+}
+
+function removeChip(i) {
+  chips.splice(i, 1);
+  chipsChanged();
+}
+
+function chipsChanged() {
+  $("chips").replaceChildren(...chips.map((c, i) => el("span", { class: "chip", title: `${CHIP_WORD[c.kind]} ${c.name}` },
+    el("span", { class: "k", text: CHIP_WORD[c.kind] }),
+    el("span", { class: "n", text: c.name }),
+    el("button", { type: "button", "aria-label": `Remove ${c.name}`, text: "×", onclick: () => { removeChip(i); q.focus(); } }))));
+  q.placeholder = chips.length ? "Add a person, place or trip" : "Search people, places, trips";
+  runFilter();
+}
+
+function showTab(name) {
+  $("tab-matches").setAttribute("aria-selected", String(name === "matches"));
+  $("tab-day").setAttribute("aria-selected", String(name === "day"));
+  $("matches").hidden = name !== "matches";
+  $("daypane").hidden = name !== "day";
+}
+$("tab-matches").addEventListener("click", () => {
+  showTab("matches");
+  if (matches) {
+    setMode("matches");
+    fitMatches();
+  }
+});
+$("tab-day").addEventListener("click", () => {
+  showTab("day");
+  if (mapMode !== "day") {
+    setMode("day");
+    if (state.data) fitData(state.data);
+  }
+});
+
+// buildMatches puts one marker per venue, sized by the number of matches.
+function buildMatches(checkins) {
+  const byVenue = new Map();
+  for (const c of checkins) {
+    const d = dayOf(c.t);
+    const v = byVenue.get(c.venueId);
+    if (v) {
+      v.properties.n++;
+      if (d < v.properties.first) v.properties.first = d;
+      if (d > v.properties.last) v.properties.last = d;
+    } else {
+      byVenue.set(c.venueId, {
+        type: "Feature",
+        properties: { venueId: c.venueId, name: c.venue, n: 1, first: d, last: d },
+        geometry: { type: "Point", coordinates: [c.lng, c.lat] },
+      });
+    }
+  }
+  return { type: "FeatureCollection", features: [...byVenue.values()] };
+}
+
+function fitMatches() {
+  const fs = geo.matches.features;
+  if (!fs.length) return;
+  const b = new LngLatBounds(fs[0].geometry.coordinates, fs[0].geometry.coordinates);
+  for (const f of fs) b.extend(f.geometry.coordinates);
+  map.fitBounds(b, { padding: { top: 80, bottom: 50, left: 60, right: 60 }, maxZoom: 15, duration: 600 });
+}
+
+async function runFilter() {
+  filterCtl?.abort();
+  if (!chips.length) {
+    matches = null;
+    setGeo("matches", EMPTY);
+    $("tabs").hidden = true;
+    showTab("day");
+    if (mapMode !== "day") {
+      setMode("day");
+      if (state.data) fitData(state.data);
+    }
+    drawYears();
+    drawDays();
+    return;
+  }
+  const params = new URLSearchParams();
+  for (const c of chips) {
+    if (c.kind === "person") params.append("person", c.id);
+    else if (c.kind === "place") params.append("venue", c.id);
+    else params.append("range", `${new Date(startOf(c.from)).toISOString()}/${new Date(startOf(addDays(c.to, 1))).toISOString()}`);
+  }
+  $("tabs").hidden = false;
+  $("tab-matches").textContent = "Matches";
+  showTab("matches");
+  $("matches").replaceChildren(el("div", { class: "empty", text: "Looking…" }));
+
+  const ctl = (filterCtl = new AbortController());
+  let res;
+  try {
+    res = await api("/api/checkins", params, ctl.signal);
+  } catch (e) {
+    if (e.name !== "AbortError") $("matches").replaceChildren(el("div", { class: "empty", text: e.message }));
+    return;
+  }
+  const days = new Set(), years = new Map();
+  for (const c of res.checkins) {
+    const d = dayOf(c.t);
+    if (!days.has(d)) {
+      days.add(d);
+      const y = Number(d.slice(0, 4));
+      years.set(y, (years.get(y) || 0) + 1);
+    }
+  }
+  matches = { ...res, days, years };
+  setGeo("matches", buildMatches(res.checkins));
+  if (mapMode === "matches") setMode("day"); // so the title picks up the new chips
+  setMode("matches");
+  fitMatches();
+  matchSel = -1;
+  renderMatches();
+  drawYears();
+  drawDays();
+}
+
+function renderMatches() {
+  const { checkins, more, days } = matches;
+  $("tab-matches").textContent = `Matches (${fNum.format(checkins.length)}${more ? "+" : ""})`;
+
+  const acts = [];
+  for (const c of chips) {
+    if (c.kind === "trip") {
+      acts.push(el("button", { type: "button", text: `Show ${c.name}`, onclick: () => { selectRange(c.from, c.to); showTab("day"); } }));
+    } else if (c.kind === "place") {
+      acts.push(el("button", {
+        type: "button", text: `All times near ${c.name}`,
+        onclick: () => { map.flyTo({ center: [c.lng, c.lat], zoom: 16 }); openNear(c.lng, c.lat, 100); },
+      }));
+    }
+  }
+
+  let head;
+  if (!checkins.length) {
+    head = el("div", { class: "head" }, "No check-ins match all of these.",
+      chips.some((c) => c.kind === "person") && el("div", { class: "sub", text: "People only count when they were tagged on a check-in." }));
+  } else {
+    const newest = dayOf(checkins[0].t), oldest = dayOf(checkins[checkins.length - 1].t);
+    head = el("div", { class: "head" },
+      el("b", { text: `${fNum.format(checkins.length)}${more ? "+" : ""} ${checkins.length === 1 ? "check-in" : "check-ins"}` }),
+      ` on ${fNum.format(days.size)} ${days.size === 1 ? "day" : "days"}`,
+      el("div", { text: fmtRange(oldest, newest) }),
+      more && el("div", { text: "Showing the most recent ones." }));
+  }
+  if (acts.length) head.append(el("div", { class: "acts" }, acts));
+
+  const items = [];
+  let year = null;
+  checkins.forEach((c, i) => {
+    const d = dayOf(c.t), y = d.slice(0, 4);
+    if (y !== year) {
+      items.push(el("li", { class: "yr", text: y }));
+      year = y;
+    }
+    items.push(el("li", { class: "m", "data-m": i, onclick: () => openMatch(i) },
+      el("div", { class: "t", text: `${fDayNoYear.format(parseDay(d))} · ${time(c.t)}` }),
+      el("div", { class: "name", text: c.venue }),
+      c.with?.length && el("div", { class: "sub", text: `with ${c.with.join(", ")}` })));
+  });
+  $("matches").replaceChildren(head, el("ol", {}, items));
+}
+
+function openMatch(i) {
+  const c = matches?.checkins[i];
+  if (!c) return;
+  matchSel = i;
+  for (const li of $("matches").querySelectorAll(".m")) li.classList.toggle("sel", Number(li.dataset.m) === i);
+  const d = dayOf(c.t);
+  if (state.from === d && state.to === d && state.data) {
+    setMode("day");
+    const k = state.data.checkins.findIndex((x) => x.t === c.t && x.venue === c.venue);
+    if (k >= 0) selectCheckin(k, false);
+    return;
+  }
+  pendingCheckin = { t: c.t, venue: c.venue };
+  selectRange(d, d);
+}
 
 // ---- scrubber ----
 
@@ -812,6 +1090,12 @@ function drawYears() {
     g.fillStyle = y === state.year ? css("--text") : css("--muted");
     g.font = `${y === state.year ? "600 " : ""}11px system-ui, sans-serif`;
     g.fillText(cw >= 36 ? String(y) : `'${String(y).slice(2)}`, x + cw / 2, h / 2 + 0.5);
+    if (matches?.years.get(y)) {
+      g.fillStyle = css("--checkin");
+      g.beginPath();
+      g.arc(x + cw - 6, 6, 2.5, 0, 2 * Math.PI);
+      g.fill();
+    }
     if (y === selYear && y !== state.year) {
       g.fillStyle = css("--sel");
       g.beginPath();
@@ -883,6 +1167,17 @@ function drawDays() {
     }
   }
 
+  // days matching the search filter
+  const hit = css("--checkin");
+  if (matches) {
+    g.globalAlpha = 0.3;
+    g.fillStyle = hit;
+    for (let i = 0; i < n; i++) {
+      if (matches.days.has(addDays(ys, i))) g.fillRect(i * step, BAR_TOP, Math.max(2, step > 3 ? step - 1 : step), BAR_H);
+    }
+    g.globalAlpha = 1;
+  }
+
   // bars
   const logMax = Math.log(ov.maxN + 1), bar = css("--bar"), accent = css("--accent");
   const bw = step > 3 ? step - 1 : Math.max(1, step);
@@ -890,7 +1185,7 @@ function drawDays() {
     const d = ov.byDay.get(addDays(ys, i));
     if (!d || !d.n) continue;
     const bh = Math.max(2, (Math.log(d.n + 1) / logMax) * BAR_H);
-    g.fillStyle = i >= ia && i <= ib ? accent : bar;
+    g.fillStyle = i >= ia && i <= ib ? accent : matches?.days.has(addDays(ys, i)) ? hit : bar;
     g.fillRect(i * step, BAR_TOP + BAR_H - bh, bw, bh);
   }
 

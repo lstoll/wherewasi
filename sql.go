@@ -352,6 +352,13 @@ var migrations = []migration{
 			create index device_locations_lat_idx on device_locations(lat);
 		`,
 	},
+	{
+		// For finding check-ins with a given person.
+		Idx: 202612130001,
+		SQL: `
+			create index checkin_people_person_id_idx on checkin_people(person_id);
+		`,
+	},
 }
 
 // sqlUTCTimestamp returns a SQL expression converting the time string in col to

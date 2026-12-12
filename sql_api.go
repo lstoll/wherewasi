@@ -228,6 +228,7 @@ func (s *Storage) PointsIn(ctx context.Context, minLat, maxLat, minLng, maxLng f
 }
 
 type searchHit struct {
+	ID    string  `json:"id"`
 	Name  string  `json:"name"`
 	Count int     `json:"n"`
 	Last  int64   `json:"last"` // unix seconds of the most recent check-in
@@ -238,7 +239,7 @@ type searchHit struct {
 
 func (s *Storage) SearchPeople(ctx context.Context, like string) ([]searchHit, error) {
 	return s.searchHits(ctx, `
-		select p.name, count(*), max(unixepoch(c.checkin_time)), '', 0, 0
+		select p.id, p.name, count(*), max(unixepoch(c.checkin_time)), '', 0, 0
 		from people p
 		join checkin_people cp on cp.person_id = p.id
 		join checkins c on c.id = cp.checkin_id
@@ -248,7 +249,7 @@ func (s *Storage) SearchPeople(ctx context.Context, like string) ([]searchHit, e
 
 func (s *Storage) SearchPlaces(ctx context.Context, like string) ([]searchHit, error) {
 	return s.searchHits(ctx, `
-		select v.name, count(*), max(unixepoch(c.checkin_time)), coalesce(v.city, ''), v.lat, v.lng
+		select v.id, v.name, count(*), max(unixepoch(c.checkin_time)), coalesce(v.city, ''), v.lat, v.lng
 		from venues v
 		join checkins c on c.venue_id = v.id
 		where v.name like ? escape '\' or v.city like ? escape '\'
@@ -264,7 +265,7 @@ func (s *Storage) searchHits(ctx context.Context, q string, args ...any) ([]sear
 	out := []searchHit{}
 	for rows.Next() {
 		var h searchHit
-		if err := rows.Scan(&h.Name, &h.Count, &h.Last, &h.Where, &h.Lat, &h.Lng); err != nil {
+		if err := rows.Scan(&h.ID, &h.Name, &h.Count, &h.Last, &h.Where, &h.Lat, &h.Lng); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -276,4 +277,79 @@ func (s *Storage) searchHits(ctx context.Context, q string, args ...any) ([]sear
 func likePattern(q string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return "%" + r.Replace(q) + "%"
+}
+
+type timeRange struct{ From, To time.Time }
+
+// checkinFilter selects check-ins. Venues and time ranges are alternatives
+// (any of them matches); people must all have been there.
+type checkinFilter struct {
+	Venues []string
+	People []string
+	Ranges []timeRange
+	Limit  int
+}
+
+type matchedCheckin struct {
+	rangeCheckin
+	VenueID string `json:"venueId"`
+}
+
+// CheckinsMatching returns check-ins matching f, newest first.
+func (s *Storage) CheckinsMatching(ctx context.Context, f checkinFilter) ([]matchedCheckin, error) {
+	var (
+		where []string
+		args  []any
+	)
+	if len(f.Venues) > 0 {
+		where = append(where, "c.venue_id in (?"+strings.Repeat(", ?", len(f.Venues)-1)+")")
+		for _, v := range f.Venues {
+			args = append(args, v)
+		}
+	}
+	for _, p := range f.People {
+		where = append(where, "exists (select 1 from checkin_people cp where cp.checkin_id = c.id and cp.person_id = ?)")
+		args = append(args, p)
+	}
+	if len(f.Ranges) > 0 {
+		var ors []string
+		for _, r := range f.Ranges {
+			ors = append(ors, "(c.checkin_time >= ? and c.checkin_time < ?)")
+			args = append(args, r.From.UTC(), r.To.UTC())
+		}
+		where = append(where, "("+strings.Join(ors, " or ")+")")
+	}
+	if len(where) == 0 {
+		return nil, fmt.Errorf("no filters")
+	}
+	args = append(args, f.Limit)
+
+	rows, err := s.db.QueryContext(ctx, `
+		select unixepoch(c.checkin_time), v.id, coalesce(v.name, ''), coalesce(v.category, ''), v.lat, v.lng,
+		       coalesce((select group_concat(p.name, char(31)) from checkin_people cp
+		                 join people p on p.id = cp.person_id where cp.checkin_id = c.id), '')
+		from checkins c
+		join venues v on v.id = c.venue_id
+		where `+strings.Join(where, " and ")+`
+		order by c.checkin_time desc
+		limit ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("matching checkins: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := []matchedCheckin{}
+	for rows.Next() {
+		var (
+			c    matchedCheckin
+			with string
+		)
+		if err := rows.Scan(&c.T, &c.VenueID, &c.Venue, &c.Category, &c.Lat, &c.Lng, &with); err != nil {
+			return nil, err
+		}
+		if with != "" {
+			c.With = strings.Split(with, "\x1f")
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }

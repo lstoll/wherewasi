@@ -382,3 +382,49 @@ func (w *web) apiSearch(rw http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(rw, resp)
 }
+
+// ---- check-in filter ----
+
+const (
+	apiMaxCheckins = 2000
+	apiMaxFilters  = 10
+)
+
+type checkinsResponse struct {
+	Checkins []matchedCheckin `json:"checkins"`
+	More     bool             `json:"more,omitempty"` // results were truncated
+}
+
+// apiCheckins finds check-ins at any of the given venues (?venue=), with all
+// of the given people (?person=), during any of the given time ranges
+// (?range=from/to, RFC 3339).
+func (w *web) apiCheckins(rw http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := checkinFilter{Venues: q["venue"], People: q["person"], Limit: apiMaxCheckins + 1}
+	for _, v := range q["range"] {
+		a, b, ok := strings.Cut(v, "/")
+		from, err1 := time.Parse(time.RFC3339, a)
+		to, err2 := time.Parse(time.RFC3339, b)
+		if !ok || err1 != nil || err2 != nil || !to.After(from) {
+			apiError(rw, http.StatusBadRequest, "range must be two RFC 3339 times separated by /, in order")
+			return
+		}
+		f.Ranges = append(f.Ranges, timeRange{from, to})
+	}
+	n := len(f.Venues) + len(f.People) + len(f.Ranges)
+	if n == 0 || n > apiMaxFilters {
+		apiError(rw, http.StatusBadRequest, "give between 1 and 10 of venue, person and range")
+		return
+	}
+	cis, err := w.store.CheckinsMatching(r.Context(), f)
+	if err != nil {
+		w.log.Printf("matching checkins: %v", err)
+		apiError(rw, http.StatusInternalServerError, "loading check-ins failed")
+		return
+	}
+	resp := checkinsResponse{Checkins: cis}
+	if len(cis) > apiMaxCheckins {
+		resp.Checkins, resp.More = cis[:apiMaxCheckins], true
+	}
+	writeJSON(rw, resp)
+}
