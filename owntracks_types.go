@@ -99,5 +99,5 @@ type otLocation struct {
 }
 
 func (l *otLocation) Timestamp() time.Time {
-	return time.Unix(int64(l.TimestampUnix), 0)
+	return time.Unix(int64(l.TimestampUnix), 0).UTC()
 }

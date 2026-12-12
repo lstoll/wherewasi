@@ -328,6 +328,30 @@ var migrations = []migration{
 			alter table device_locations add column excluded_reason text;
 		`,
 	},
+	{
+		// Times were written in whatever zone the writing process had (the
+		// takeout import ran with -05:00/-06:00). Queries compare these as
+		// strings, so mixed offsets give wrong results. Rewrite them in UTC,
+		// in exactly the format the sqlite driver writes for a UTC time.Time
+		// ("2006-01-02 15:04:05.999999999-07:00", so trailing fractional
+		// zeros trimmed). SQLite keeps milliseconds exactly, which is all the
+		// precision any source had.
+		Idx: 202612120002,
+		SQL: `
+			update device_locations set timestamp = ` + sqlUTCTimestamp("timestamp") + `
+			where timestamp is not null and timestamp not like '%+00:00';
+
+			update checkins set checkin_time = ` + sqlUTCTimestamp("checkin_time") + `
+			where checkin_time is not null and checkin_time not like '%+00:00';
+		`,
+	},
+}
+
+// sqlUTCTimestamp returns a SQL expression converting the time string in col to
+// UTC, formatted as the go-sqlite3 driver formats a UTC time.Time.
+func sqlUTCTimestamp(col string) string {
+	ms := fmt.Sprintf(`rtrim(substr(strftime('%%f', %s), 4), '0')`, col)
+	return fmt.Sprintf(`strftime('%%Y-%%m-%%d %%H:%%M:%%S', %s) || case when %s = '' then '' else '.' || %s end || '+00:00'`, col, ms, ms)
 }
 
 type Storage struct {
