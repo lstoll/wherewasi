@@ -25,6 +25,6 @@ jobs:
       run: go test ./...
 
     - name: golangci-lint
-      uses: golangci/golangci-lint-action@v4
+      uses: golangci/golangci-lint-action@v8
       with:
         version: latest

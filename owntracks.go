@@ -58,7 +58,7 @@ func (o *owntracksServer) HandlePublish(w http.ResponseWriter, r *http.Request) 
 	if !msg.IsLocation() {
 		o.log.Printf("ignoring payload type %s", msg.Type)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `[]`)
+		_, _ = fmt.Fprint(w, `[]`)
 		return
 	}
 
@@ -72,6 +72,6 @@ func (o *owntracksServer) HandlePublish(w http.ResponseWriter, r *http.Request) 
 	// return empty json array. Eventually we should support reading/publishing
 	// from a MQTT endpoint
 	w.Header().Set("Content-Type", "application/json")
-	fmt.Fprint(w, `[]`)
+	_, _ = fmt.Fprint(w, `[]`)
 	metricOTSubmitSuccessCount.Inc()
 }

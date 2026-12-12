@@ -7,74 +7,81 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <link rel="shortcut icon" type="image/x-icon" href="docs/images/favicon.ico" />
-
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.6.0/dist/leaflet.css"
-        integrity="sha512-xwE/Az9zrjBIphAcBb3F6JVqxf46+CDLwfLMHloNu6KEQCAWi6HcDUbeOfBIptF7tcCzusKFjFw2yuvEpDL9wQ=="
-        crossorigin="" />
-    <script src="https://unpkg.com/leaflet@1.6.0/dist/leaflet.js"
-        integrity="sha512-gZwIG9x3wUXg2hdXF6+rVkLF/0Vi9U8D2Ntg4Ga5I5BZpVkVxlJWbSQtXPSiUTtC0TjtGOmxa1AJPuV0CPthew=="
-        crossorigin=""></script>
-
-    <link rel="stylesheet" href="//code.jquery.com/ui/1.12.1/themes/base/jquery-ui.css">
-    <script src="https://code.jquery.com/jquery-1.12.4.js"
-        integrity="sha384-KcyRSlC9FQog/lJsT+QA8AUIFBgnwKM7bxm7/YaX+NTr4D00npYawrX0h+oXI3a2"
-        crossorigin="anonymous"></script>
-    <script src="https://code.jquery.com/ui/1.12.1/jquery-ui.js"
-        integrity="sha384-JPbtLYL10d/Z1crlc6GGGGM3PavCzzoUJ1UxH0bXHOfguWHQ6XAWrIzW+MBGGXe5"
-        crossorigin="anonymous"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
     <script>
-        document.addEventListener("DOMContentLoaded", function () {
-            var map = L.map('map-canvas');
+        // Build popup content as DOM nodes with text, so data (venue names
+        // etc.) is never interpreted as HTML.
+        function popup(lines) {
+            const div = document.createElement('div');
+            for (const [label, value] of lines) {
+                if (value === undefined || value === null || value === '') continue;
+                const row = document.createElement('div');
+                const b = document.createElement('b');
+                b.textContent = label + ': ';
+                row.append(b, String(value));
+                div.append(row);
+            }
+            return div;
+        }
 
-            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                attribution: '&copy; <a href="http://osm.org/copyright">OpenStreetMap</a> contributors'
+        function fmtTime(iso) {
+            return new Date(iso).toLocaleString();
+        }
+
+        document.addEventListener("DOMContentLoaded", function () {
+            const map = L.map('map-canvas', { preferCanvas: true });
+
+            L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
             }).addTo(map);
 
             L.geoJSON(deviceLocations, {
-                onEachFeature: (feature, layer) => {
-                    if (feature.properties && feature.properties.popupContent) {
-                        layer.bindPopup(feature.properties.popupContent);
-                    }
-                },
                 pointToLayer: (feature, latlng) => {
-                    if (feature.properties.accuracy) {
-                        return new L.Circle(latlng, feature.properties.accuracy);
-                    } else {
-                        return new L.Marker(latlng);
-                    }
+                    return L.circle(latlng, { radius: feature.properties.accuracy || 1 });
+                },
+                onEachFeature: (feature, layer) => {
+                    const p = feature.properties;
+                    layer.bindPopup(() => popup([
+                        ['At', fmtTime(p.timestamp)],
+                        ['Velocity', p.velocity + ' km/h'],
+                        ['Accuracy', p.accuracy + ' m'],
+                    ]));
                 },
             }).addTo(map);
 
             L.geoJSON(checkins, {
                 pointToLayer: (feature, latlng) => {
-                    return new L.Marker(latlng, {
-                        title: feature.properties.venueName,
-                    }).bindTooltip(feature.properties.venueName,
-                        {
-                            permanent: true,
-                            direction: 'right'
-                        }
-                    ).bindPopup(feature.properties.popupContent);
+                    const p = feature.properties;
+                    return L.marker(latlng, { title: p.venueName })
+                        .bindTooltip(p.venueName, { permanent: true, direction: 'right' })
+                        .bindPopup(() => popup([
+                            ['At', p.venueName],
+                            ['With', (p.with || []).join(', ')],
+                            ['Time', fmtTime(p.timestamp)],
+                        ]));
                 },
             }).addTo(map);
-
 
             if (drawLine) {
                 L.geoJSON(deviceLine).addTo(map);
             }
 
-            // cannot get bounds on circles, so use a default set
-            // to figure stuff out https://github.com/Leaflet/Leaflet/issues/4978
-            var boundFeatures = L.geoJSON(deviceLocations)
-            map.fitBounds(boundFeatures.getBounds());
-        });
-
-        $(function () {
-            $(".datepicker").datepicker({
-                dateFormat: 'yy-mm-dd',
-            });
+            // Circles have no bounds until they're on a map
+            // (https://github.com/Leaflet/Leaflet/issues/4978), so compute
+            // bounds from plain points instead.
+            const bounds = L.geoJSON(deviceLocations).getBounds()
+                .extend(L.geoJSON(checkins).getBounds());
+            if (bounds.isValid()) {
+                map.fitBounds(bounds);
+            } else {
+                map.setView([20, 0], 2);
+                document.getElementById('empty').hidden = false;
+            }
         });
     </script>
     <style>
@@ -82,18 +89,29 @@
         body {
             margin: 0px;
             height: 100%;
+            font-family: system-ui, sans-serif;
         }
 
         body {
             display: flex;
-            flex-flow: column wrap;
+            flex-flow: column;
         }
 
         #query {
             flex: 0;
-            margin-left: 0.5rem;
-            margin-top: 1rem;
-            margin-bottom: 1rem;
+            padding: 0.75rem 0.5rem;
+        }
+
+        #query form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 1rem;
+            align-items: center;
+        }
+
+        #empty {
+            margin-left: 1rem;
+            color: #a33;
         }
 
         #map-container {
@@ -104,35 +122,24 @@
         #map-canvas {
             flex: 1;
         }
-
-        /* pop over leaflet */
-        .ui-datepicker {
-            z-index: 1001 !important;
-        }
     </style>
 </head>
 
 <body>
-    <div id="query" class="row">
+    <div id="query">
         <form method="GET">
-            <label for="from">From:</label>
-            <input type="text" class="datepicker" id="from" name="from" value="{{.From}}">
-            <label for="to">To:</label>
-            <input type="text" class="datepicker" id="to" name="to" value="{{.To}}">
-            <label for="acc">Accuracy:</label>
-            <select name="acc" id="acc">
-                <option value="50" {{ if lt .Accuracy 75 }} selected="selected" {{ end }}>50</option>
-                <option value="100" {{ if and (gt .Accuracy 75) (lt .Accuracy 175) }} selected="selected" {{ end }}>100
-                </option>
-                <option value="250" {{ if and (gt .Accuracy 175) (lt .Accuracy 2375) }} selected="selected" {{ end }}>
-                    250</option>
-                <option value="5000" {{ if and (gt .Accuracy 2375) (lt .Accuracy 7500) }} selected="selected" {{ end }}>
-                    5000</option>
-                <option value="5000" {{ if gt .Accuracy 7500 }} selected="selected" {{ end }}>20000</option>
-            </select>
-            <label for="line">Render path: </label>
-            <input type="checkbox" name="line" id="line" {{ if .Line }} checked {{ end }}>
-            <input type="submit">
+            <label>From: <input type="date" name="from" value="{{.From}}"></label>
+            <label>To: <input type="date" name="to" value="{{.To}}"></label>
+            <label>Accuracy:
+                <select name="acc">
+                    {{ range .AccuracyOptions }}
+                    <option value="{{ . }}" {{ if eq . $.Accuracy }}selected{{ end }}>{{ . }} m</option>
+                    {{ end }}
+                </select>
+            </label>
+            <label>Render path: <input type="checkbox" name="line" {{ if .Line }}checked{{ end }}></label>
+            <input type="submit" value="Show">
+            <span id="empty" hidden>No locations or checkins in this range.</span>
         </form>
     </div>
 

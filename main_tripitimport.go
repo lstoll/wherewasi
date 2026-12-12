@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -59,7 +58,7 @@ func (t *tripitSyncCommand) Validate() error {
 func (t *tripitSyncCommand) run(ctx context.Context) error {
 	t.log.Print("Starting tripit trip export")
 
-	if t.smgr.secrets.TripitOAuthToken == "" || t.smgr.secrets.TripitOAuthSecret == "" {
+	if t.smgr.Get().TripitOAuthToken == "" || t.smgr.Get().TripitOAuthSecret == "" {
 		return fmt.Errorf("secrets manager has no tripit api keys")
 	}
 
@@ -68,8 +67,8 @@ func (t *tripitSyncCommand) run(ctx context.Context) error {
 		return fmt.Errorf("finding latest tripit trip: %v", err)
 	}
 
-	cred := tripit.NewOAuth3LeggedCredential(t.oauthAPIKey, t.oauthAPISecret, t.smgr.secrets.TripitOAuthToken, t.smgr.secrets.TripitOAuthSecret)
-	tcl := tripit.New(tripit.ApiUrl, tripit.ApiVersion, http.DefaultClient, cred)
+	cred := tripit.NewOAuth3LeggedCredential(t.oauthAPIKey, t.oauthAPISecret, t.smgr.Get().TripitOAuthToken, t.smgr.Get().TripitOAuthSecret)
+	tcl := tripit.New(tripit.ApiUrl, tripit.ApiVersion, apiHTTPClient, cred)
 
 	pageSize := 5 // be easy on the old API
 	var fetchPage int64
@@ -78,6 +77,10 @@ func (t *tripitSyncCommand) run(ctx context.Context) error {
 	// we hit a known ID?
 	for {
 		var stopFetch bool
+
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 
 		t.log.Print("Fetching page from TripIt")
 		// only get past trips we traveled on. Future trips are less concrete
@@ -93,10 +96,10 @@ func (t *tripitSyncCommand) run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("getting trips: %v", err)
 		}
-		if resp.Error != nil && len(resp.Error) > 0 {
+		if len(resp.Error) > 0 {
 			return fmt.Errorf("error from tripit api: %v", resp.Error)
 		}
-		if resp.Warning != nil && len(resp.Warning) > 0 {
+		if len(resp.Warning) > 0 {
 			return fmt.Errorf("warning from tripit api: %v", resp.Warning)
 		}
 

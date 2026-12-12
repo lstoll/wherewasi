@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/sessions"
@@ -181,16 +183,13 @@ func main() {
 			if ah.Issuer == "" {
 				errs = append(errs, "auth-issuer required")
 			}
-			if ah.Issuer == "" {
+			if ah.ClientID == "" {
 				errs = append(errs, "auth-client-id required")
 			}
 			if ah.ClientSecret == "" {
 				errs = append(errs, "auth-client-secret required")
 			}
-			if ah.Issuer == "" {
-				errs = append(errs, "auth-base-url required")
-			}
-			if ah.Issuer == "" {
+			if ah.RedirectURL == "" {
 				errs = append(errs, "auth-redirect-url required")
 			}
 		}
@@ -270,7 +269,7 @@ func main() {
 			srv := http.Server{Addr: otListen, Handler: otmux}
 
 			g.Add(func() error {
-				l.Printf("owntracks publisher listing on %s", listen)
+				l.Printf("owntracks publisher listening on %s", otListen)
 				return srv.ListenAndServe()
 			}, func(error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -293,15 +292,15 @@ func main() {
 				l.Fatalf("validating foursquare sync command: %v", err)
 			}
 
-			fsqSyncDone := make(chan struct{}, 1)
+			syncCtx, cancelSync := context.WithCancel(ctx)
 			g.Add(func() error {
 				for {
-					if base.smgr.secrets.FourquareAPIKey == "" {
+					if base.smgr.Get().FourquareAPIKey == "" {
 						metric4sqSyncErrorCount.Inc()
 						l.Printf("no foursquare API key saved, not running")
 					} else {
 						l.Print("Running foursquare sync")
-						if err := fssync.run(ctx); err != nil {
+						if err := fssync.run(syncCtx); err != nil {
 							metric4sqSyncErrorCount.Inc()
 							l.Printf("error running foursquare sync: %v", err)
 						} else {
@@ -310,14 +309,14 @@ func main() {
 					}
 
 					select {
-					case <-fsqSyncDone:
+					case <-syncCtx.Done():
 						return nil
 					case <-time.After(fsqSyncInterval):
 						continue
 					}
 				}
 			}, func(error) {
-				fsqSyncDone <- struct{}{}
+				cancelSync()
 				log.Print("returning fsq shutdown")
 			})
 		}
@@ -351,15 +350,15 @@ func main() {
 				l.Fatalf("validating tripit sync command: %v", err)
 			}
 
-			tripitSyncDone := make(chan struct{}, 1)
+			syncCtx, cancelSync := context.WithCancel(ctx)
 			g.Add(func() error {
 				for {
-					if tpsync.smgr.secrets.TripitOAuthToken == "" || tpsync.smgr.secrets.TripitOAuthSecret == "" {
+					if sec := tpsync.smgr.Get(); sec.TripitOAuthToken == "" || sec.TripitOAuthSecret == "" {
 						metricTripitSyncErrorCount.Inc()
 						l.Print("No tripit API keys saved, not running")
 					} else {
 						l.Print("Running tripit sync")
-						if err := tpsync.run(ctx); err != nil {
+						if err := tpsync.run(syncCtx); err != nil {
 							metricTripitSyncErrorCount.Inc()
 							l.Printf("error running tripit sync: %v", err)
 						} else {
@@ -368,14 +367,14 @@ func main() {
 					}
 
 					select {
-					case <-tripitSyncDone:
+					case <-syncCtx.Done():
 						return nil
 					case <-time.After(tpSyncInterval):
 						continue
 					}
 				}
 			}, func(error) {
-				tripitSyncDone <- struct{}{}
+				cancelSync()
 				log.Print("returning tripit shutdown")
 			})
 
@@ -434,12 +433,11 @@ func main() {
 			})
 		}
 
-		g.Add(run.SignalHandler(ctx, os.Interrupt))
+		g.Add(run.SignalHandler(ctx, os.Interrupt, syscall.SIGTERM))
 
 		if err := g.Run(); err != nil {
-			var se run.SignalError
-			if errors.As(err, &se) {
-				log.Printf("Received signal %s, terminating", se.Signal.String())
+			if se, ok := errors.AsType[*run.SignalError](err); ok {
+				log.Printf("Received signal %s, terminating", se.Signal)
 				os.Exit(0)
 			}
 			l.Fatalf("group error: %v", err)
@@ -467,7 +465,7 @@ func main() {
 			os.Exit(2)
 		}
 
-		if cmd.smgr.secrets.FourquareAPIKey == "" {
+		if cmd.smgr.Get().FourquareAPIKey == "" {
 			l.Fatalf("secrets does not have foursquare creds. http://<server>/connect")
 		}
 
@@ -497,7 +495,7 @@ func main() {
 			fs.Usage()
 			os.Exit(2)
 		}
-		if cmd.smgr.secrets.TripitOAuthToken == "" || cmd.smgr.secrets.TripitOAuthSecret == "" {
+		if cmd.smgr.Get().TripitOAuthToken == "" || cmd.smgr.Get().TripitOAuthSecret == "" {
 			l.Fatalf("secrets does not have tripit creds. http://<server>/connect")
 		}
 
@@ -539,6 +537,10 @@ func main() {
 		log.Fatal("invalid command")
 	}
 }
+
+// apiHTTPClient is used for calls to third-party APIs, so a hung remote can't
+// block a sync (or shutdown) forever.
+var apiHTTPClient = &http.Client{Timeout: 2 * time.Minute}
 
 func getEnvDefault(envar, defaultval string) string {
 	ret := os.Getenv(envar)
@@ -619,13 +621,20 @@ type secrets struct {
 	TripitOAuthSecret string `json:"tripit_oauth_secret,omitempty"`
 }
 
+// secretsManager holds the persisted secrets. It is accessed concurrently by
+// the web handlers and the background syncs, so all access goes through Get
+// and Update.
 type secretsManager struct {
 	path string
 
+	mu      sync.Mutex
 	secrets secrets
 }
 
 func (s *secretsManager) Load() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	b, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -640,13 +649,33 @@ func (s *secretsManager) Load() error {
 	return nil
 }
 
-func (s *secretsManager) Save() error {
-	b, err := json.Marshal(s.secrets)
+// Get returns a copy of the current secrets.
+func (s *secretsManager) Get() secrets {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.secrets
+}
+
+// Update applies fn to the secrets and persists the result. If saving fails,
+// the in-memory secrets are left unchanged.
+func (s *secretsManager) Update(fn func(*secrets)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := s.secrets
+	fn(&next)
+
+	b, err := json.Marshal(next)
 	if err != nil {
 		return fmt.Errorf("marshaling secrets: %s", err)
 	}
-	if err := os.WriteFile(s.path, b, 0o600); err != nil {
-		return fmt.Errorf("writing secrets to %s: %v", s.path, err)
+	tmp := s.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return fmt.Errorf("writing secrets to %s: %v", tmp, err)
 	}
+	if err := os.Rename(tmp, s.path); err != nil {
+		return fmt.Errorf("renaming %s to %s: %v", tmp, s.path, err)
+	}
+	s.secrets = next
 	return nil
 }
