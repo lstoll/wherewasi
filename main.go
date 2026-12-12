@@ -533,43 +533,6 @@ func main() {
 		if err := cmd.run(ctx); err != nil {
 			l.Fatal(err.Error())
 		}
-	case "ghostfilter":
-		cmd := ghostFilterCommand{
-			log:    l,
-			params: defaultGhostParams,
-		}
-
-		var anchorFlags []string
-		fs := flag.NewFlagSet("ghostfilter", flag.ExitOnError)
-		base.AddFlags(fs)
-		fs.Func("ghost", "Ghost device anchor, repeatable, applied in order: name=x,lat=1.2,lng=3.4,radius=1000,from=2015-08-01,to=2017-07-01 (radius in metres, default 1000; to is exclusive)", func(s string) error {
-			anchorFlags = append(anchorFlags, s)
-			return nil
-		})
-		fs.DurationVar(&cmd.params.MinDwell, "min-dwell", cmd.params.MinDwell, "Shortest plausible stay at an anchor between trips")
-		fs.BoolVar(&cmd.apply, "apply", false, "Write exclusions to the database. Without this, only report what would change")
-
-		if err := fs.Parse(os.Args[parseIdx:]); err != nil {
-			l.Fatal(err.Error())
-		}
-		for _, s := range anchorFlags {
-			a, err := parseGhostAnchor(s)
-			if err != nil {
-				l.Fatal(err.Error())
-			}
-			cmd.anchors = append(cmd.anchors, a)
-		}
-		if len(cmd.anchors) == 0 {
-			fmt.Println("at least one -ghost anchor is required")
-			fs.Usage()
-			os.Exit(1)
-		}
-		base.Parse(ctx, l)
-		cmd.storage = base.storage
-
-		if err := cmd.run(ctx); err != nil {
-			l.Fatal(err.Error())
-		}
 	default:
 		log.Fatal("invalid command")
 	}
