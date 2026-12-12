@@ -65,8 +65,12 @@ func (s *Storage) Sync4sqUsers(ctx context.Context) error {
 				return fmt.Errorf("unmarshaling checkin: %v", err)
 			}
 
-			for _, with := range fsq.With {
-				fullName := fmt.Sprintf("%s %s", with.FirstName, with.LastName)
+			people := fsq.With
+			if fsq.CreatedBy != nil && fsq.CreatedBy.ID != "" {
+				people = append(people, *fsq.CreatedBy)
+			}
+			for _, with := range people {
+				fullName := strings.TrimSpace(with.FirstName + " " + with.LastName)
 
 				// try and get the person, to see if we have an existing ID. If
 				// we do use that for linkage, if we don't generate a new ID for

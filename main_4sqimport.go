@@ -218,6 +218,9 @@ type fsqCheckin struct {
 	TimeZoneOffset int `json:"timeZoneOffset"`
 	// undocumented
 	With []fsqWith `json:"with"`
+	// undocumented. Set when a friend checked you in: they're the creator,
+	// and aren't listed in With.
+	CreatedBy *fsqWith `json:"createdBy"`
 	// If the venue is not clear from context, and this checkin was at a venue, then a compact venue is present.
 	Venue fsqVenue `json:"venue"`
 	// The count of users who have liked this checkin, and groups containing any friends and others who have liked it. The groups included are subject to change.
