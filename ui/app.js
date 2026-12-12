@@ -1280,6 +1280,13 @@ function dayTip(d, t) {
   return parts.join(" · ");
 }
 
+// tripTip describes a trip, for hovering its band: short trips have no room
+// for a label.
+function tripTip(t) {
+  const days = daysBetween(t.start, t.end) + 1;
+  return [t.name, fmtRange(t.start, t.end), days === 1 ? "1 day" : `${days} days`, t.where].filter(Boolean).join(" · ");
+}
+
 function extendDrag(d) {
   let b = d;
   if (Math.abs(daysBetween(drag.a, b)) >= MAX_DAYS) b = addDays(drag.a, Math.sign(daysBetween(drag.a, b)) * (MAX_DAYS - 1));
@@ -1343,7 +1350,7 @@ daysC.addEventListener("pointermove", (e) => {
     if (drag) extendDrag(dayAtX(x));
     const t = tripAt(x, y);
     daysC.style.cursor = t ? "pointer" : "crosshair";
-    showTip(x + off, dayTip(dayAtX(x), t));
+    showTip(x + off, t && !drag ? tripTip(t) : dayTip(dayAtX(x), t));
     return;
   }
   if (!touch || e.pointerId !== touch.id) return;
