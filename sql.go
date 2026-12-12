@@ -320,6 +320,14 @@ var migrations = []migration{
 			create index checkins_venue_id_idx on checkins(venue_id);
 		`,
 	},
+	{
+		// Points can be excluded from display without deleting them, e.g. by
+		// the ghostfilter command. Null means included.
+		Idx: 202612120001,
+		SQL: `
+			alter table device_locations add column excluded_reason text;
+		`,
+	},
 }
 
 type Storage struct {
