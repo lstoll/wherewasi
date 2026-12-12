@@ -52,6 +52,8 @@ type web struct {
 
 	// cached per-hour counts for the overview
 	hours hourCache
+	// embedded UI files, by path under ui/
+	ui map[string]uiFile
 }
 
 type indexData struct {
@@ -82,11 +84,6 @@ func accuracyOptions(current int) []int {
 }
 
 func (w *web) index(rw http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.Error(rw, "Not Found", http.StatusNotFound)
-		return
-	}
-
 	var (
 		from     = time.Now().Add(-7 * 24 * time.Hour)
 		to       = time.Now()
@@ -316,7 +313,18 @@ func (w *web) init() {
 
 		// w.mux.Handle("/static/", http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
 
-		w.mux.HandleFunc("/", w.index)
+		ui, err := uiAssets()
+		if err != nil {
+			panic(err) // embedded at build time, can't fail at run time
+		}
+		w.ui = ui
+
+		w.mux.HandleFunc("GET /{$}", w.uiIndex)
+		w.mux.HandleFunc("GET /ui/", w.uiStatic)
+		w.mux.HandleFunc("/", http.NotFound)
+
+		// The original Leaflet page, while the new one beds in.
+		w.mux.HandleFunc("/classic", w.index)
 
 		w.mux.HandleFunc("GET /api/overview", w.apiOverview)
 		w.mux.HandleFunc("GET /api/range", w.apiRange)

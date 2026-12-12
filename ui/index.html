@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wherewasi</title>
+  <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/vendor/maplibre-gl-6.20.0/maplibre-gl.css">
+  <link rel="stylesheet" href="/ui/app.css">
+  <script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">wherewasi</div>
+    <div class="search">
+      <input id="q" type="search" placeholder="Search people, places, trips" autocomplete="off" spellcheck="false"
+             role="combobox" aria-expanded="false" aria-controls="results" aria-label="Search">
+      <div id="results" class="results" role="listbox" hidden></div>
+    </div>
+    <nav class="when" aria-label="Date">
+      <button id="prev" type="button" title="Earlier (←)" aria-label="Earlier">‹</button>
+      <h1 id="title" class="title"></h1>
+      <button id="next" type="button" title="Later (→)" aria-label="Later">›</button>
+      <input id="pick" type="date" aria-label="Go to date">
+    </nav>
+  </header>
+
+  <main>
+    <div class="mapwrap">
+      <div id="map"></div>
+      <div class="mapctl">
+        <select id="colorby" aria-label="Colour the path by">
+          <option value="time">Colour by time of day</option>
+          <option value="day">Colour by day</option>
+        </select>
+        <select id="acc" aria-label="Accuracy filter">
+          <option value="50">Accuracy ≤ 50 m</option>
+          <option value="100">Accuracy ≤ 100 m</option>
+          <option value="250">Accuracy ≤ 250 m</option>
+          <option value="1000">Accuracy ≤ 1 km</option>
+          <option value="1000000">Any accuracy</option>
+        </select>
+        <label><input id="raw" type="checkbox"> Raw points</label>
+        <select id="tz" aria-label="Time zone"></select>
+      </div>
+      <section id="near" class="near" hidden aria-label="When was I near here?"></section>
+      <div id="legend" class="legend"></div>
+      <div id="msg" class="msg" hidden></div>
+    </div>
+    <aside id="side">
+      <div id="stats" class="stats"></div>
+      <ol id="timeline" class="timeline"></ol>
+    </aside>
+  </main>
+
+  <footer class="scrub">
+    <canvas id="years" aria-label="Years"></canvas>
+    <canvas id="days" tabindex="0" aria-label="Days of the year. Click a day or drag across a range."></canvas>
+    <div id="tip" class="tip" hidden></div>
+  </footer>
+</body>
+</html>
