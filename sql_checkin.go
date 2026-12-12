@@ -30,8 +30,8 @@ insert into checkins(id, fsq_id, fsq_raw, checkin_time, checkin_time_offset) val
 on conflict(fsq_id) do update
   set fsq_raw = $6, checkin_time = $7, checkin_time_offset = $8
 where fsq_id=$9`,
-		checkinID, checkin.ID, checkin.raw, time.Unix(int64(checkin.CreatedAt), 0), checkin.TimeZoneOffset, // insert
-		checkin.raw, time.Unix(int64(checkin.CreatedAt), 0), checkin.TimeZoneOffset, // update
+		checkinID, checkin.ID, checkin.raw, time.Unix(int64(checkin.CreatedAt), 0).UTC(), checkin.TimeZoneOffset, // insert
+		checkin.raw, time.Unix(int64(checkin.CreatedAt), 0).UTC(), checkin.TimeZoneOffset, // update
 		checkin.ID) // where
 	if err != nil {
 		return "", err

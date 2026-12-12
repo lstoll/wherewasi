@@ -67,7 +67,7 @@ func (s *Storage) AddGoogleTakeoutLocations(ctx context.Context, locs []takeoutL
 				return fmt.Errorf("parsing timestamp %s to int64: %v", loc.TimestampMS, err)
 			}
 
-			ts := time.Unix(0, tsms*int64(1000000))
+			ts := time.UnixMilli(tsms).UTC()
 
 			var velkmh *int
 			if loc.Velocity != nil {
