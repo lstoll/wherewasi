@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/gorilla/sessions"
+	"github.com/klauspost/compress/gzhttp"
 	"github.com/oklog/run"
 	oidcm "github.com/pardot/oidc/middleware"
 	"github.com/prometheus/client_golang/prometheus"
@@ -381,8 +382,11 @@ func main() {
 		}
 
 		mainSrv := &http.Server{
-			Addr:    listen,
-			Handler: mux,
+			Addr: listen,
+			// Location data is large and compresses well. Compressed and
+			// plain responses share an ETag, so revalidation still gets
+			// 304s; the Vary header keeps caches from mixing them up.
+			Handler: gzhttp.GzipHandler(mux),
 		}
 
 		g.Add(func() error {
